@@ -6284,7 +6284,7 @@ function callFx() {                                           // 有人吃碰槓
   e.className = (er >= 0 ? '聽' + (er ? ' er er' + er : '') : c.text) + ' f' + c.p + (c.p && M.G.phase === 'claim' && C0?.opts[0] && !C0.resp[0] ? ' up' : ''); e.innerHTML = '';
   e.innerHTML = `<div class="wd">${Z(c.text)}</div><small>${esc(M.names[c.p])}${er > 0 ? `・胡了 ＋${TADD[er]} 台` : ''}</small>${c.m ? meld(c.m, c.p === 0) : ''}`; e.hidden = false; clearTimeout(fxT); fxT = setTimeout(() => { e.hidden = true; }, er > 0 ? 2100 : 1330);
   if (er > 0) tone([[0, 523, .22], [.12, 659, .22], [.24, 784, .24], [.38, 1047, .7]], 'triangle', .2);
-  $('big').hidden = true; click(300, .3); if (er < 0 && poolBox) { const [l, t, w, h] = poolBox, q = [[.5, .8], [.86, .45], [.5, .2], [.14, .45]][c.p]; WT.drop(l + w * q[0], t + h * q[1], 1.9); }
+  $('big').hidden = true; click(300, .3);
 }
 /* ---------- 胡牌銜接：牌桌先反應（胡的牌亮起、飛過去、攤牌、跳出大字），再從那張牌長出動畫；播完收回到攤開的牌 ---------- */
 let brT0 = 0, brOn = false, brC = [.5, .5], brP = null, brD = null, brA = null;
@@ -6461,7 +6461,7 @@ function big() {                                              // 打出的牌先
   const s = M.G.shown, k = s && M.id + '/' + M.no + '/' + s.n; if (!k || k === bigKey) return; bigKey = k; bigOn = true;
   if (!(TNM.includes(M.G.call?.text) && M.id + '/' + M.no + '/' + M.G.call.n !== fxKey)) say(sayT(s.tile), s.from); const e = $('big'); e.className = 'b' + s.from; e.innerHTML = T(s.tile); e.hidden = false; clearTimeout(bigT);
   let src = null; if (!s.from) { const c = [...$('hand').children].filter(b => +b.dataset.t === s.tile), b = c.find(b => b.classList.contains('up')) || c.at(-1); if (b) src = spot(b); } flyP = { p: s.from, src: src || [[VW / 2 - 24, VH - VG - 90, 48], [VW - 40, VH * .42, 30], [VW / 2 + 40, 6, 30], [10, VH * .42, 30]][s.from] };
-  bigT = setTimeout(() => { bigOn = false; e.hidden = true; const nw = document.querySelector('.rv .new'); document.querySelector('.rv .hid')?.classList.remove('hid'); if (nw) { const [x, y, w] = spot(nw); WT.drop(x + w / 2, y + w * .7, 1); } if (s.n > 2) tsHint(); }, 950);
+  bigT = setTimeout(() => { bigOn = false; e.hidden = true; document.querySelector('.rv .hid')?.classList.remove('hid'); if (s.n > 2) tsHint(); }, 950);
 }
 $('hand').addEventListener('click', e => {
   const b = e.target.closest('button'), G = M.G; if (!b) return; const i = +b.dataset.i, t = +b.dataset.t;
@@ -6494,7 +6494,7 @@ const emo = i => {
   return `<svg class="emo" viewBox="-152 -152 304 304" role="img" aria-label="${EMN[i]}">${i === 5 ? '' : L(arm[0]) + L(arm[1])}${L('M-40 118V136H-52')}${L('M40 118V136H52')}<rect x="-100" y="-122" width="200" height="246" rx="34" fill="#0f7a43" stroke="${K}" stroke-width="9"/><rect x="-96" y="-118" width="192" height="222" rx="30" fill="#fffaf0"/><path d="M-96 74V74Q-96 104-66 104H66Q96 104 96 74 86 90 60 90H-60Q-86 90-96 74Z" fill="#e3d8c2"/><g transform="translate(0 -14)">${EMF[i]}</g>${i === 5 ? L(arm[0]) + L(arm[1]) + `<path d="M-20 70Q0 62 20 70V104Q0 114-20 104Z" fill="#fffaf0" stroke="${K}" stroke-width="7" stroke-linejoin="round"/><path d="M0 68V108" stroke="${K}" stroke-width="5"/>` : ''}${ext}</svg>`;
 };
 /* 兩隻原創小狗（泳鏡、泳帽帶）：20 狗叫、21 賽狗 */
-/* ---------- 會動的水面：牌落下、手指點水都有漣漪。
+/* ---------- 會動的水面：手指點水有小漣漪（放牌、吃碰槓、道具都不觸發）。
    波浪用小格子在 CPU 算（一格 5 單位），畫面交給 WebGL 折射；沒有波紋時整個停掉，不耗電。跑不動就自動降級，再不行就關掉 ---------- */
 const WT = (() => {
   const CELL = 5, STEP = 1 / 90; let cv = null, gl = null, pr = null, U = {}, tex = [], key = '', box = null, nx = 0, ny = 0, h, v, dm, px, raf = 0, prev = 0, acc = 0, ready = false, src = [], lvl = 0, slow = 0, cnt = 0, sum = 0, tk = 0, dead = 0;
@@ -6517,7 +6517,7 @@ vec2 e=min(u,1.-u)*B;float a=smoothstep(.012,.07,m)*smoothstep(0.,7.,min(e.x,e.y
   function fitUp() {
     const g = poolBox, k0 = Math.min(2, Math.max(.75, fxScale() * Math.min(3, devicePixelRatio || 1) * .8)) * (lvl ? .55 : 1), K = [tbKey, k0.toFixed(2)].join('|'); if (!g || K === key && cv) return ready; if (!cv && !make()) return false; key = K; ready = false; stop();
     const [l, t, w, H, r] = g, x = l + 11, y = t + 11, W = w - 22, Q = H - 22; box = [x, y, W, Q]; Object.assign(cv.style, { left: x + 'px', top: y + 'px', width: W + 'px', height: Q + 'px', borderRadius: Math.max(4, r - 9) + 'px' }); cv.width = Math.round(W * k0); cv.height = Math.round(Q * k0); gl.viewport(0, 0, cv.width, cv.height);
-    nx = Math.max(8, Math.round(W / CELL)); ny = Math.max(8, Math.round(Q / CELL)); h = new Float32Array(nx * ny); v = new Float32Array(nx * ny); dm = new Float32Array(nx * ny); for (let y = 0, i = 0; y < ny; y++) for (let x = 0; x < nx; x++, i++) dm[i] = .98 - .05 * Math.max(0, 1 - Math.min(x, y, nx - 1 - x, ny - 1 - y) / 6); px = new Uint8Array(nx * ny * 4).fill(255); gl.uniform2f(U.N, nx, ny); gl.uniform2f(U.B, W, Q);
+    nx = Math.max(8, Math.round(W / CELL)); ny = Math.max(8, Math.round(Q / CELL)); h = new Float32Array(nx * ny); v = new Float32Array(nx * ny); dm = new Float32Array(nx * ny); for (let y = 0, i = 0; y < ny; y++) for (let x = 0; x < nx; x++, i++) dm[i] = .966 - .05 * Math.max(0, 1 - Math.min(x, y, nx - 1 - x, ny - 1 - y) / 6); px = new Uint8Array(nx * ny * 4).fill(255); gl.uniform2f(U.N, nx, ny); gl.uniform2f(U.B, W, Q);
     const id = ++tk, im = new Image(); im.onload = () => { if (id !== tk || !gl || gl.isContextLost()) return; try { const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height; c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); gl.activeTexture(gl.TEXTURE0); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); ready = true; if (src.length && !raf) go(); } catch { dead = 9; } };
     im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x} ${y} ${W} ${Q}" width="${cv.width}" height="${cv.height}" preserveAspectRatio="none">${$('tbg').innerHTML}</svg>`); return ready;
   }
@@ -6536,7 +6536,7 @@ vec2 e=min(u,1.-u)*B;float a=smoothstep(.012,.07,m)*smoothstep(0.,7.,min(e.x,e.y
   }
   /* 牌桌座標；k 是力道（1＝一張牌落水），dl 是晚幾秒 */
   function drop(x, y, k = 1, dl = 0) {
-    if (!on() || src.length > 24) return; fitUp(); if (!cv || !box) return; const [l, t, w, H] = box; x = Math.max(12, Math.min(w - 12, x - l)); y = Math.max(12, Math.min(H - 12, y - t)); src.push({ x: x / w * nx, y: y / H * ny, a: .2 * Math.min(1.7, .45 + k * .55), r: 2.2 + Math.min(2.6, k * 1.35), w: 27 - Math.min(7, k * 3), t: -dl, d: .4 + Math.min(.45, k * .22) }); if (ready && !raf) go();
+    if (!on() || src.length > 24) return; fitUp(); if (!cv || !box) return; const [l, t, w, H] = box; x = Math.max(12, Math.min(w - 12, x - l)); y = Math.max(12, Math.min(H - 12, y - t)); src.push({ x: x / w * nx, y: y / H * ny, a: .2 * Math.min(1.7, .45 + k * .55), r: 1.75 + Math.min(2.6, k * 1.35), w: 27 - Math.min(7, k * 3), t: -dl, d: .4 + Math.min(.45, k * .22) }); if (ready && !raf) go();
   }
   return { drop, stop, fitUp, get s() { return { lvl, dead, ready, run: !!raf, nx, ny, src: src.length, w: cv?.width, h: cv?.height }; } };
 })();
@@ -6544,8 +6544,8 @@ vec2 e=min(u,1.-u)*B;float a=smoothstep(.012,.07,m)*smoothstep(0.,7.,min(e.x,e.y
 const toStage = (cx, cy) => { const r = $('stage').getBoundingClientRect(), s = fxScale(), rot = forceLand && VW > VH && r.height > r.width; return rot ? [(cy - r.top) / s, (r.right - cx) / s] : [(cx - r.left) / s, (cy - r.top) / s]; };
 let wtp = null, wtS = 0;
 const wtHit = e => { const t = e.target; return !!t.closest?.('#table') && !t.closest('button,.who,#me,#hub,#mul,#acts,#big,.fl,.edge,#top,.t'); };
-document.addEventListener('pointerdown', e => { if (!wtHit(e) || !poolBox) return; const [x, y] = toStage(e.clientX, e.clientY), [l, t, w, h] = poolBox; if (x < l + 8 || y < t + 8 || x > l + w - 8 || y > t + h - 8) return; wtp = [x, y]; WT.drop(x, y, .8); if (cfg.wt !== 0 && cfg.snd && !calm.matches && Date.now() - wtS > 110) { wtS = Date.now(); const f = 520 + Math.random() * 380; tone([[0, f, .09, f * 2.3], [.07, f * 1.3, .07, f * 2.6]], 'sine', .1); } }, { passive: true });
-document.addEventListener('pointermove', e => { if (!wtp) return; const [x, y] = toStage(e.clientX, e.clientY), d = Math.hypot(x - wtp[0], y - wtp[1]); if (d < 30) return; wtp = [x, y]; WT.drop(x, y, .28); }, { passive: true });
+document.addEventListener('pointerdown', e => { if (!wtHit(e) || !poolBox) return; const [x, y] = toStage(e.clientX, e.clientY), [l, t, w, h] = poolBox; if (x < l + 8 || y < t + 8 || x > l + w - 8 || y > t + h - 8) return; wtp = [x, y]; WT.drop(x, y, .42); if (cfg.wt !== 0 && cfg.snd && !calm.matches && Date.now() - wtS > 110) { wtS = Date.now(); const f = 520 + Math.random() * 380; tone([[0, f, .09, f * 2.3], [.07, f * 1.3, .07, f * 2.6]], 'sine', .1); } }, { passive: true });
+document.addEventListener('pointermove', e => { if (!wtp) return; const [x, y] = toStage(e.clientX, e.clientY), d = Math.hypot(x - wtp[0], y - wtp[1]); if (d < 30) return; wtp = [x, y]; WT.drop(x, y, .18); }, { passive: true });
 for (const k of ['pointerup', 'pointercancel']) document.addEventListener(k, () => { wtp = null; }, { passive: true });
 const DOG = (() => {
   const K = '#12325f', F = '#f4b765', D = '#d98f3f', C = '#fff3dc', E = '#a9652b', R = '#ff6f5e', o = `stroke="${K}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"`;
@@ -6708,7 +6708,7 @@ const TS = (() => {
   };
   /* 減少動態：不飛不轉，道具在頭像旁邊淡入淡出 */
   const still = (o, t) => { const al = cl(t / .2) * (1 - seg(t, 1.5, .3)); spr(o.i, 0, o.x + (o.wx - o.x) * .3, o.y + (o.wy - o.y) * .3, o.s, 0, 1, 1, al); if (t < 1.4) word(o, TSW[o.i], 1 * cl(t) * .3 + .2, '#ff5c47'); };
-  const wet = (x, y, k) => { try { WT.drop(x, y, k); } catch { } };
+  const wet = () => { };                                      // 水面漣漪只留給手指點水，道具不再觸發
   function show(p, q, i) {
     if (!emOn() || !M || p === q || $('table').hidden || !$('win').hidden || !$('pan').hidden || run.length > 5) return; const e0 = face(p), e1 = face(q); if (!e0 || !e1) return;
     const [x0, y0] = at(e0), [x, y, r] = at(e1), o = { p, q, i, t: 0, x0, y0, x, y, r, s: r * 4.7, pt: [], did: {}, tilt: 0 }, mx = VW / 2, port = VM === 'port';
