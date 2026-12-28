@@ -6154,7 +6154,7 @@ function acts() {
 
 /* ---------- 流程 ---------- */
 function mine(a) { const t = M.G.phase;
-  if (isGuest()) { if (N.lost || N.off.length || N.sent === stKey(M)) return; N.sent = stKey(M); wire(N.conn, { t: 'act', a, k: N.sent }); sel = null; put('acts', ''); if (a.type === 'discard') click(); setTimeout(() => { if (N) N.sent = ''; }, 2500); return; }
+  if (isGuest()) { if (N.lost || N.off.length || N.sent === stKey(M)) return; N.sent = stKey(M); N.act = { at: Date.now(), m: { t: 'act', a, k: N.sent } }; wire(N.conn, N.act.m); sel = null; put('acts', ''); if (a.type === 'discard') click(); setTimeout(() => { if (N) N.sent = ''; }, 2500); return; }
   if (offline().length) return; if (MJ.act(M, 0, a)) { sel = null; click(t === 'turn' && a.type === 'discard' ? 900 : 500); go(); } }
 /* ---------- 擲骰：第一局擲骰定莊，之後每局由莊家擲（短版）；擲出豹子時莊家先選倍數才發牌 ---------- */
 let rollKey = '', mulKey = '', rollVis = 0, rollEnd = 0, rollT = 0, rollTk = 0;          // rollVis：自己畫面播到什麼時候；rollEnd：大家都播完的時候
@@ -6563,16 +6563,83 @@ function begin(S = isHost() ? N.seats : [{ name: cfg.name }, null, null, null], 
   const m = MJ.newMatch(S.map((s, i) => s ? s.name : bot(i)), { base, unit, winds: +cfg.len, by });
   m.id = Math.random().toString(36).slice(2, 10); m.human = S.map(s => !!s); m.limit = +cfg.time || 10; m.level = +cfg.level; if (N) N.ready = []; saveRoom(); play(m);
 }
+/* ---------- 中繼：兩支手機沒辦法直接互連時（行動網路、部分 Wi-Fi 很常見），改走不用註冊的公共 MQTT 伺服器轉送。
+   內容一律加密，鑰匙由房號算出來，伺服器只看得到亂碼。三台同時連，哪台先到用哪台；掉了的訊息會自動補送 ---------- */
+const RELAYS = window.__relay || [{ u: 'wss://broker.emqx.io:8084/mqtt' }, { u: 'wss://broker.hivemq.com:8884/mqtt' }, { u: 'wss://public.cloud.shiftr.io', v: 4, a: ['public', 'public'] }];
+const RX = 'swm-tw16/1/', SUB = window.crypto?.subtle, rid8 = () => Math.random().toString(36).slice(2, 10).padEnd(8, 'x');
+const Hub = (() => {
+  const TE = new TextEncoder(), TD = new TextDecoder(), subs = new Map(), keep = new Map(), ups = new Set(), B = RELAYS.map(r => ({ ...r, w: null, up: false, n: 0 })); let hold = 0, iv = 0, off = 0, pid = 1;
+  const vl = n => { const o = []; do { const b = n & 127; n >>>= 7; o.push(n ? b | 128 : b); } while (n); return o; };
+  const st = s => { const b = TE.encode(s); return [b.length >> 8, b.length & 255, ...b]; };
+  const pk = (h, head, body) => { const l = vl(head.length + (body?.length || 0)), u = new Uint8Array(1 + l.length + head.length + (body?.length || 0)); u[0] = h; u.set(l, 1); u.set(head, 1 + l.length); if (body) u.set(body, 1 + l.length + head.length); return u; };
+  const put1 = (b, u) => { try { if (b.w?.readyState === 1) { b.w.send(u); return true; } } catch { } return false; };
+  const sub1 = (b, t) => put1(b, pk(0x82, [pid >> 8 & 255, (pid = pid % 65000 + 1) & 255, ...(b.v === 4 ? [] : [0]), ...st(t), b.v === 4 ? 0 : 4]));   // 4＝自己送的不用收回來
+  const pubPk = (b, t, body, o = {}) => pk(0x30 | (o.keep && b.v !== 4 ? 1 : 0), [...st(t), ...(b.v === 4 ? [] : o.exp && body.length ? [5, 2, o.exp >>> 24, o.exp >> 16 & 255, o.exp >> 8 & 255, o.exp & 255] : [0])], body);
+  function lost(b, w, quick) {
+    if (b.w !== w) return; const was = b.up; b.w = null; b.up = false; clearTimeout(b.wd); try { w.onopen = w.onmessage = w.onclose = w.onerror = null; w.close(); } catch { }
+    clearTimeout(b.tm); if (hold) b.tm = setTimeout(() => dial(b), quick ? 50 : Math.min(30000, 1000 * 2 ** b.n++)); if (was) for (const f of ups) f(false);
+  }
+  function dial(b, ms = 20000) {
+    if (!hold || b.w) return; clearTimeout(b.tm); let w; try { w = b.w = new WebSocket(b.u, 'mqtt'); } catch { return; } w.binaryType = 'arraybuffer'; let buf = new Uint8Array(0);
+    b.wd = setTimeout(() => lost(b, w), ms);                  // iPhone 切回來時，新連線有時會永遠卡在「連線中」，所以要自己設期限
+    w.onclose = w.onerror = () => lost(b, w);
+    w.onopen = () => put1(b, pk(0x10, [...st('MQTT'), b.v || 5, b.a ? 0xC2 : 2, 0, 120, ...(b.v === 4 ? [] : [0]), ...st('swm' + rid8()), ...(b.a ? [...st(b.a[0]), ...st(b.a[1])] : [])]));
+    w.onmessage = e => {
+      if (b.w !== w) return; b.seen = Date.now(); const x = new Uint8Array(e.data); if (buf.length) { const u = new Uint8Array(buf.length + x.length); u.set(buf); u.set(x, buf.length); buf = u; } else buf = x;
+      for (; ;) {
+        let i = 1, l = 0, m = 1, c; if (buf.length < 2) return; do { if (i >= buf.length) return; c = buf[i++]; l += (c & 127) * m; m *= 128; } while (c & 128); if (buf.length < i + l) return;
+        const h = buf[0], q = buf.subarray(i, i + l); buf = buf.slice(i + l);
+        if (h >> 4 === 2) { if (q[1]) return lost(b, w); clearTimeout(b.wd); b.up = true; b.n = 0; b.pa = 0; for (const t of subs.keys()) sub1(b, t); for (const [t, k] of keep) put1(b, pubPk(b, t, k.u, { keep: 1, exp: k.exp })); for (const f of ups) f(true); }
+        else if (h >> 4 === 3) { const tl = q[0] << 8 | q[1], t = TD.decode(q.subarray(2, 2 + tl)); let j = 2 + tl; if (b.v !== 4) { let pl = 0, mm = 1, cc; do { cc = q[j++]; pl += (cc & 127) * mm; mm *= 128; } while (cc & 128); j += pl; } const body = q.slice(j); for (const [k, f] of subs) if (k === t || k.endsWith('#') && t.startsWith(k.slice(0, -1))) f(body, t.slice(k.length - 1)); }
+        else if (h >> 4 === 14) return lost(b, w);
+      }
+    };
+  }
+  const beat = () => { const now = Date.now(); for (const b of B) if (b.up) { if (b.pa && b.seen < b.pa && now - b.pa > 8000) lost(b, b.w, true); else if (now - Math.max(b.seen, b.pa || 0) > 15000) { b.pa = now; put1(b, pk(0xC0, [])); } } };
+  return {
+    on: !!SUB && RELAYS.length > 0, get up() { return B.some(b => b.up); }, get list() { return B.map(b => b.up); },
+    hold() { if (!this.on) return () => { }; clearTimeout(off); hold++; if (hold === 1) { iv = setInterval(beat, 3000); for (const b of B) { b.n = 0; dial(b); } } let d = false; return () => { if (d) return; d = true; hold--; off = setTimeout(() => { if (hold) return; clearInterval(iv); for (const b of B) if (b.w) lost(b, b.w); else clearTimeout(b.tm); }, 1500); }; },
+    sub(t, f) { subs.set(t, f); for (const b of B) if (b.up) sub1(b, t); }, unsub(t) { subs.delete(t); for (const b of B) if (b.up) put1(b, pk(0xA2, [pid >> 8 & 255, (pid = pid % 65000 + 1) & 255, ...(b.v === 4 ? [] : [0]), ...st(t)])); },
+    pub(t, u) { let k = 0; for (const b of B) if (b.up && put1(b, pubPk(b, t, u))) k++; return k; },
+    keep(t, u, exp) { keep.set(t, { u, exp }); for (const b of B) if (b.up) put1(b, pubPk(b, t, u, { keep: 1, exp })); }, drop(t) { if (!keep.delete(t)) return; for (const b of B) if (b.up) put1(b, pubPk(b, t, new Uint8Array(0), { keep: 1 })); },
+    watch(f) { ups.add(f); return () => ups.delete(f); },
+    poke() { for (const b of B) { b.n = 0; if (!b.w) dial(b, 5000); else if (!b.up) lost(b, b.w, true); else { const w = b.w, t = Date.now(); b.pa = t; put1(b, pk(0xC0, [])); setTimeout(() => { if (b.w === w && b.seen < t) lost(b, w, true); }, 2500); } } },
+  };
+})();
+/* 加密 */
+const Seal = {
+  TE: new TextEncoder(), TD: new TextDecoder(), mem: {},
+  room(code) { return this.mem[code] ??= (async () => { const k = await SUB.importKey('raw', this.TE.encode(code), 'PBKDF2', false, ['deriveBits']), b = new Uint8Array(await SUB.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: this.TE.encode('swm-tw16'), iterations: 1e5 }, k, 384)); return { id: [...b.slice(32)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 24), key: await this.raw(b.slice(0, 32)) }; })(); },
+  raw(b) { return SUB.importKey('raw', b, 'AES-GCM', false, ['encrypt', 'decrypt']); },
+  async pack(key, o) { const iv = crypto.getRandomValues(new Uint8Array(12)), c = new Uint8Array(await SUB.encrypt({ name: 'AES-GCM', iv }, key, this.TE.encode(JSON.stringify(o)))), u = new Uint8Array(12 + c.length); u.set(iv); u.set(c, 12); return u; },
+  async open(key, u) { try { return JSON.parse(this.TD.decode(await SUB.decrypt({ name: 'AES-GCM', iv: u.subarray(0, 12) }, key, u.subarray(12)))); } catch { return null; } },
+  b64: u => btoa(String.fromCharCode(...u)), un64: s => Uint8Array.from(atob(s), c => c.charCodeAt(0)),
+};
+/* 一條「中繼線」：用起來跟直連的線一樣（open／send／on／close），另外保證順序、不重複、掉了會補 */
+function relConn(put) {
+  const H = {}, c = { rel: true, open: false, dead: false, last: Date.now(), on(e, f) { (H[e] ??= []).push(f); return c; } }, emit = (e, x) => { for (const f of H[e] || []) f(x); }, un = new Map(), hold = new Map(); let sq = 0, rx = 0, due = 0;
+  const frame = o => { due = 0; put({ ...o, a: rx }); };
+  const iv = setInterval(() => { const now = Date.now(); let k = 0; for (const [n, m] of un) { if (now - m.t < (m.k ? 1800 : 1100)) continue; if (k++ > 5) break; m.t = now; m.k++; frame({ n, s: m.s }); } if (due && now - due > 200) frame({}); }, 250);
+  c.up = () => { if (!c.open && !c.dead) { c.open = true; c.last = Date.now(); emit('open'); } };
+  c.send = s => { if (!c.open) return; un.set(++sq, { s, t: Date.now(), k: 0 }); frame({ n: sq, s }); if (un.size > 150) c.close(); };
+  c.beat = () => { if (c.open) frame({ b: 1 }); };
+  c.got = f => {
+    if (c.dead) return; if (f.x) return c.close(true); c.last = Date.now(); for (const n of un.keys()) if (n <= f.a) un.delete(n); if (f.b) emit('data', '{"t":"b"}');
+    if (f.n) { due ||= Date.now(); if (f.n > rx && f.n < rx + 200 && !hold.has(f.n)) { hold.set(f.n, f.s); while (hold.has(rx + 1)) { const s = hold.get(++rx); hold.delete(rx); emit('data', s); if (c.dead) return; } } }
+  };
+  c.close = quiet => { if (c.dead) return; c.dead = true; c.open = false; clearInterval(iv); if (!quiet) put({ x: 1 }); emit('close'); };
+  return c;
+}
 /* ---------- 連線：房主的瀏覽器執行牌局，其他人只收到自己看得到的部分 ---------- */
 const PRE = 'mj4sq-tw16-', QUIET = 8000, KINDS = ['discard', 'hu', 'ankong', 'addkong', 'pung', 'kong', 'chow', 'pass', 'mul'];
 let N = null, me = load('mj.key', null); if (!me) { me = Math.random().toString(36).slice(2) + Date.now().toString(36); save('mj.key', me); }
 const mkCode = () => Array.from({ length: 5 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[Math.random() * 31 | 0]).join('');
 const cleanName = s => String(s ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 6) || '朋友';
 const stKey = m => m.no + '/' + m.G.seq + '/' + m.G.phase + '/' + (m.G.wall.length ?? m.G.wall);
-const peerOpts = () => window.__peer || { debug: 0 };
+const peerOpts = () => window.__peer || { debug: 0, config: { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }], sdpSemantics: 'unified-plan' } };   // 套件內建的兩台中繼站已經停用，不要再用
 const isHost = () => N?.role === 'host', isGuest = () => N?.role === 'guest';
 const offline = () => isHost() ? N.seats.flatMap((s, p) => s && !s.on ? [p] : []) : [];
-const wire = (c, o) => { try { if (c?.open) c.send(JSON.stringify(o)); } catch { } };
+const wire = (c, o) => { try { if (c?.open) c.rel && (o.t === 'ping' || o.t === 'pong') ? c.beat() : c.send(JSON.stringify(o)); } catch { } };
 
 function view(H, s) {
   const r = a => [0, 1, 2, 3].map(i => a[(i + s) % 4]), q = p => p === null || p === undefined ? null : (p - s + 4) % 4, G = H.G, end = G.phase === 'over', C = G.claim, R = G.result;
@@ -6584,40 +6651,64 @@ function view(H, s) {
 }
 
 /* ----- 房主 ----- */
-function hostRoom(saved) {
-  leave(); const n = N = { role: 'host', code: saved?.code || mkCode(), seats: saved ? saved.seats.map((s, i) => s && { ...s, on: !i }) : [{ name: cfg.name === '你' ? '房主' : cfg.name, key: me, on: true }, null, null, null], ready: [], resume: !!saved, up: false };
-  hostPeer(n); n.iv = setInterval(() => {
-    const now = Date.now();
-    n.seats.forEach((s, p) => { if (!p || !s) return; wire(s.conn, { t: 'ping' }); if (s.on && now - s.seen > QUIET) { s.on = false; push(); if (M) go(); } });
-    if (!n.up && n.peer.disconnected && !n.peer.destroyed) try { n.peer.reconnect(); } catch { }
+/* 一支手機同時走兩條路：直連（快）和中繼（一定通），哪條先通就先用哪條。房號一旦給出去就不會再換 */
+const quietOf = c => c?.rel ? 14000 : QUIET, waitDrop = () => { try { sessionStorage.removeItem('mj.wait'); } catch { } save('mj.wait', null); };
+const waitSave = n => { const w = { code: n.code, rid: n.rid, m: !!M, t: Date.now() }; try { sessionStorage.setItem('mj.wait', JSON.stringify(w)); } catch { } save('mj.wait', w); };
+const waitLoad = () => {                                      // 等人時網頁被手機重新載入：接回同一間房。主畫面圖示開的沒有分頁記憶，改看最後時間
+  let w = null; try { w = JSON.parse(sessionStorage.getItem('mj.wait')); } catch { } const l = load('mj.wait', null), app = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  if (!w && app && l && Date.now() - l.t > 7000) w = l; return w && /^[A-Z0-9]{5}$/.test(w.code) && Date.now() - w.t < 900000 ? w : null;
+};
+function hostRoom(saved, wt) {
+  leave(); const n = N = { role: 'host', code: saved?.code || wt?.code || mkCode(), rid: saved?.rid || wt?.rid || rid8(), seats: saved ? saved.seats.map((s, i) => s && { ...s, on: !i }) : [{ name: cfg.name === '你' ? '房主' : cfg.name, key: me, on: true }, null, null, null], ready: [], resume: !!saved, back: !!wt, pu: false, ru: false, tk: 0, rg: new Map(), get up() { return this.pu || this.ru; } };
+  awake(); hostPeer(n); relHost(n); n.iv = setInterval(() => {
+    const now = Date.now(); n.tk++;
+    n.seats.forEach((s, p) => { if (!p || !s) return; if (!s.conn?.rel || n.tk % 2) wire(s.conn, { t: 'ping' }); if (s.on && now - s.seen > quietOf(s.conn)) { s.on = false; push(); if (M) go(); } });
+    const P = n.peer; if (P && !P.destroyed) try { if (P.disconnected) { n.pt = now; P.reconnect(); } else if (!P.open && now - n.pt > 9000) { n.pt = now; P.disconnect(); } } catch { }   // 連線卡住不動也要重來
     const lp = n.lb?.peer; if (lp?.disconnected && !lp.destroyed) try { lp.reconnect(); } catch { }
+    if (n.mk && n.tk % 120 === 0) Hub.keep(n.mk.t, n.mk.here, 600); if (!DR && n.tk % 3 === 0) waitSave(n);
+    if (n.rg.size > 60) for (const [g, c] of n.rg) if (c.dead && now - c.last > 60000) n.rg.delete(g);
   }, 2000);
-  if (saved) play(load('mj.match', null)); else roomPanel();
+  if (saved) play(load('mj.match', null)); else { waitSave(n); roomPanel(); }
+}
+function hostUp(n) { if (N !== n) return; const k = `${n.up}${!!n.lb?.up}${!!n.lb?.full}`; if (k === n.uk) return; n.uk = k; if (!M) roomPanel(); waitBox(); }
+function hostConn(n, c) {
+  c.on('data', d => { if (N !== n) return; try { hostMsg(c, JSON.parse(d)); } catch (e) { console.warn(e); } });
+  c.on('close', () => { const s = n.seats.find(s => s?.conn === c); if (s && N === n) { s.on = false; if (!M) n.seats[n.seats.indexOf(s)] = null; push(); M ? go() : roomPanel(); } });
 }
 function hostPeer(n) {
-  const P = n.peer = new Peer(PRE + n.code, peerOpts());
-  P.on('open', () => { n.up = true; if (N === n) { if (!M) roomPanel(); waitBox(); lobOn(n); } });
-  P.on('disconnected', () => { n.up = false; });
+  const P = n.peer = new Peer(PRE + n.code, peerOpts()); n.pt = Date.now(); let gone = false;
+  const again = ms => { if (gone) return; gone = true; n.pu = false; try { P.destroy(); } catch { } setTimeout(() => N === n && n.peer === P && hostPeer(n), ms); };
+  P.on('open', () => { if (N !== n || P !== n.peer) return; n.pu = true; hostUp(n); lobOn(n); });
+  P.on('disconnected', () => { if (P !== n.peer) return; n.pu = false; n.pt = Date.now(); hostUp(n); });
   P.on('error', e => {
-    if (N !== n || e.type === 'peer-unavailable') return; n.up = false;
-    if (e.type === 'unavailable-id') { P.destroy(); if (!n.resume) n.code = mkCode(); setTimeout(() => N === n && hostPeer(n), n.resume ? 4000 : 50); }   // 剛重新整理時，舊房號要等一下才會釋放
-    else { if (P.destroyed) setTimeout(() => N === n && hostPeer(n), 4000); if (!M) roomPanel('目前連不上配對服務，會自動再試。請確認網路。'); }
+    if (N !== n || P !== n.peer || e.type === 'peer-unavailable') return;
+    if (e.type === 'unavailable-id') return again(2500);      // 配對服務還記著舊連線：等它放掉，用同一個房號再來。千萬不能換房號
+    if (P.destroyed) return again(4000); n.pu = P.open && !P.disconnected; hostUp(n);
   });
-  P.on('connection', c => {
-    c.on('data', d => { if (N !== n) return; try { hostMsg(c, JSON.parse(d)); } catch (e) { console.warn(e); } });
-    c.on('close', () => { const s = n.seats.find(s => s?.conn === c); if (s && N === n) { s.on = false; if (!M) n.seats[n.seats.indexOf(s)] = null; push(); M ? go() : roomPanel(); } });
+  P.on('connection', c => hostConn(n, c));
+}
+/* 房主的中繼：訂閱這間房的信箱，每個敲門的人各開一條線；另外留一張字條，讓朋友知道房間在不在、房主有沒有離開畫面 */
+async function relHost(n) {
+  if (!Hub.on) return; n.off = [Hub.hold(), Hub.watch(() => { n.ru = Hub.up; hostUp(n); })]; n.ru = Hub.up;
+  const R = await Seal.room(n.code), T = RX + 'r/' + R.id, [here, away] = await Promise.all([Seal.pack(R.key, { h: 1 }), Seal.pack(R.key, { h: 1, away: 1 })]); if (N !== n) return; n.mk = { t: T + '/s', here, away };
+  Hub.sub(T + '/h', async u => {
+    const f = await Seal.open(R.key, u); if (!f || N !== n) return; const g = String(f.g || '').slice(0, 12); let c = n.rg.get(g); if (!g) return;
+    const put = o => Seal.pack(R.key, o).then(x => Hub.pub(T + '/g/' + g, x));
+    if (f.k) { if (!c && n.rg.size < 200) { c = relConn(put); n.rg.set(g, c); hostConn(n, c); c.up(); } return put(c && !c.dead ? { k: 1 } : { x: 1 }); }
+    if (!c || c.dead) { if (!f.x) put({ x: 1 }); return; } c.got(f);
   });
+  n.off.push(() => { Hub.unsub(T + '/h'); Hub.drop(T + '/s'); }); Hub.keep(n.mk.t, document.hidden ? away : here, 600); relLobOn(n);
 }
 function hostMsg(c, d) {
   let p = N.seats.findIndex(s => s && s.conn === c);
   if (d.t === 'hi') {
     const key = String(d.key || '').slice(0, 60); if (!key) return; if (N.ban?.has(key)) return wire(c, { t: 'kick' });
     p = N.seats.findIndex((s, i) => i && s?.key === key);
-    const back = p > 0; if (!back) p = N.seats.findIndex(s => !s);
+    const back = p > 0; if (back && d.sid && N.seats[p].sid === d.sid && (d.hs | 0) < N.seats[p].hs) return; if (!back) p = N.seats.findIndex(s => !s);
     if (p < 0) return wire(c, { t: 'full' });
     let name = cleanName(d.name); const base = name.slice(0, 5); for (let k = 2; N.seats.some((s, i) => s && i !== p && s.name === name); k++) name = base + k;
     if (back) name = N.seats[p].name;
-    const old = N.seats[p]?.conn; N.seats[p] = { name, key, conn: c, on: true, seen: Date.now(), v: d.v | 0, r: RID.test(d.r) ? d.r : ridOf(key), w: d.w === true }; if (old && old !== c) try { old.close(); } catch { }
+    const old = N.seats[p]?.conn; N.seats[p] = { name, key, conn: c, on: true, seen: Date.now(), v: d.v | 0, r: RID.test(d.r) ? d.r : ridOf(key), w: d.w === true, sid: String(d.sid || '').slice(0, 8), hs: d.hs | 0 }; if (old && old !== c) try { old.close(); } catch { }
     if (d.w === true && N.rl?.length) wire(c, { t: 'rec', rows: N.rl });
     if (M) { M.names[p] = name; M.human[p] = true; saveRoom(); go(); } else { push(); roomPanel(); }
     return;
@@ -6636,7 +6727,7 @@ function hostMsg(c, d) {
   }
 }
 function push(only) {
-  if (!isHost()) return; const off = offline();
+  if (!isHost()) return; relLobPub(N); const off = offline();
   N.seats.forEach((s, p) => {
     if (!p || !s || only && p !== only) return;
     if (DR) wire(s.conn, { t: 'draw', d: drawFor(p) });
@@ -6645,7 +6736,7 @@ function push(only) {
   });
   if (M) waitBox();
 }
-const saveRoom = () => save('mj.room', isHost() ? { code: N.code, seats: N.seats.map(s => s && { name: s.name, key: s.key, r: s.r }) } : null);
+const saveRoom = () => save('mj.room', isHost() ? { code: N.code, rid: N.rid, seats: N.seats.map(s => s && { name: s.name, key: s.key, r: s.r }) } : null);
 function advance() {                                          // 在線的人都按了下一局才發牌
   if (!M || M.over || M.G.phase !== 'over') return;
   if (isHost() && N.seats.some((s, p) => s && s.on && !N.ready[p])) return readyBar();
@@ -6655,26 +6746,59 @@ function toBot(p) { const s = N.seats[p]; try { s?.conn?.close(); } catch { } N.
 const advanceIfReady = () => { if (M?.G.phase === 'over' && N?.ready[0]) advance(); };
 
 /* ----- 加入的人 ----- */
+const normCode = s => { s = String(s ?? '').normalize('NFKC').toUpperCase(); return s.match(/#([A-Z0-9]{5})(?![A-Z0-9])/)?.[1] || s.replace(/[^A-Z0-9]/g, ''); };   // 整段訊息或連結貼上來也認得
 function joinRoom(code) {
-  leave(); code = code.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (code.length !== 5) return joinPanel('房號是 5 個英文或數字。');
-  N = { role: 'guest', code, got: false, last: Date.now(), t0: Date.now(), ready: [], off: [] }; dial(N);
-  const n = N; n.iv = setInterval(() => {
-    const now = Date.now(); wire(n.conn, { t: 'pong' });
-    if (!n.got && now - n.t0 > 20000) { leave(); return joinPanel('連不上這個房間。請確認房號、房主的畫面是開著的，或換一個網路再試。'); }
-    if (now - n.last > QUIET && now - n.tried > QUIET) { n.lost = true; waitBox(); dial(n); }
-  }, 2000);
-  open(`<div class="head"><h2>正在加入 ${esc(code)}</h2>${X}</div><p>連線通常要幾秒鐘。</p>`);
+  leave(); code = normCode(code); if (code.length !== 5) return joinPanel('房號是 5 個英文或數字。', code.slice(0, 5)); if (/[01ILO]/.test(code)) return joinPanel('房號裡不會有 0、O、1、I、L，請再看一次。', code);
+  const n = N = { role: 'guest', code, got: false, last: Date.now(), t0: Date.now(), ready: [], off: [], pf: 0, tk: 0, un: [], sid: rid8(), hs: 0 }; awake();
+  if (Hub.on) { n.un.push(Hub.hold()); relMark(n); } relDial(n); p2pDial(n); n.iv = setInterval(() => guestTick(n), 1000); joinWait(n);
 }
-function dial(n) {
-  n.tried = Date.now(); try { n.peer?.destroy(); } catch { }
-  const P = n.peer = new Peer(peerOpts());
-  P.on('error', e => { if (N === n && P === n.peer && e.type === 'peer-unavailable' && !n.got) { leave(); joinPanel('找不到這個房間。請確認房號，或請房主先開房。'); } });
-  P.on('open', () => {
-    if (N !== n || P !== n.peer) return; const c = n.conn = P.connect(PRE + n.code, { reliable: true });
-    c.on('open', () => wire(c, { t: 'hi', name: cfg.name, key: me, v: VER, r: myRid(), w: recOn() }));
-    c.on('data', d => { if (N !== n || c !== n.conn) return; n.last = Date.now(); if (n.lost) { n.lost = false; waitBox(); } try { guestMsg(JSON.parse(d)); } catch (e) { console.warn(e); } });
-    c.on('close', () => { if (N === n && c === n.conn && !n.full) { n.lost = true; n.last = 0; n.tried = Date.now() - QUIET + 1500; if (M) waitBox(); } });
+async function relMark(n) {                                   // 房主留的字條
+  const R = await Seal.room(n.code), t = RX + 'r/' + R.id + '/s'; if (N !== n) return; n.un.push(() => Hub.unsub(t));
+  Hub.sub(t, async u => { if (!u.length) { if (n.mk && N === n) { n.mk = null; n.shut = Date.now(); } return; } const o = await Seal.open(R.key, u); if (N !== n || !o) return; n.mk = o; n.shut = 0; if (!n.got) joinWait(n); else waitBox(); });
+}
+function guestTick(n) {
+  const now = Date.now(); n.tk++; if (n.conn && n.tk % (n.conn.rel ? 4 : 2) === 0) wire(n.conn, { t: 'pong' });
+  if (n.conn && !n.lost && now - n.last > quietOf(n.conn)) { const c = n.conn; if (!c.rel) n.pf++; guestLost(n); try { c.close(); } catch { } }
+  if (n.shut && !M && !GD && now - n.shut > 2500 && (!n.conn || n.lost || !n.got)) { leave(); return joinPanel('房主把這間房關掉了。'); }
+  if (n.got) return; if (now - n.t0 > 300000) { leave(); return joinPanel('找了 5 分鐘都沒等到房主。請確認房號，並請房主把遊戲畫面打開。', n.code); } joinWait(n);
+}
+function guestLost(n) { if (N !== n || n.lost && n.conn === null) return; n.lost = true; n.conn = null; if (M || GD) waitBox(); else if (N.lobby) roomPanel(); relDial(n); setTimeout(() => N === n && n.lost && p2pDial(n), n.pf > 1 ? 3500 : 100); }
+function guestUse(n, c) {                                     // 換到這條線上：重新報到，並把剛剛可能沒送到的動作再送一次（房主會自己擋掉重複的）
+  const o = n.conn; n.conn = c; n.last = Date.now(); wire(c, { t: 'hi', name: cfg.name, key: me, v: VER, r: myRid(), w: recOn(), sid: n.sid, hs: ++n.hs });
+  if (n.act && Date.now() - n.act.at < 8000) wire(c, n.act.m); if (n.ready[0] && M?.G.phase === 'over') wire(c, { t: 'ready' });
+  if (o && o !== c) setTimeout(() => { try { o.close(); } catch { } }, 400);
+}
+function guestConn(n, c, kind) {
+  c.on('open', () => {
+    if (N !== n || (kind === 'p' ? n.pc : n.pr) !== c) return;
+    if (!n.conn?.open || n.lost) return guestUse(n, c); if (kind === 'p' && n.conn.rel && n.pf < 2) return guestUse(n, c); setTimeout(() => { if (c !== n.conn) try { c.close(); } catch { } }, 50);
   });
+  c.on('data', d => { if (N !== n || c !== n.conn) return; n.last = Date.now(); if (n.lost) { n.lost = false; waitBox(); } try { guestMsg(JSON.parse(d)); } catch (e) { console.warn(e); } });
+  c.on('close', () => { if (N !== n || c !== n.conn || n.full) return; if (!c.rel) n.pf++; guestLost(n); });
+}
+function p2pDial(n) {
+  clearTimeout(n.kt); try { n.peer?.destroy(); } catch { } const P = n.peer = new Peer(peerOpts()); n.pu = false; let k = 0; const ok = () => N === n && P === n.peer && !P.destroyed;
+  const knock = () => {
+    if (!ok() || n.pc?.open && n.pc === n.conn) return; if (n.conn?.rel && !n.lost && ++k > 2) { try { P.destroy(); } catch { } return; }   // 中繼已經通了，直連試兩次就算了
+    if (!P.open) { if (P.disconnected) try { P.reconnect(); } catch { } return void (n.kt = setTimeout(knock, 3000)); }
+    try { n.pc?.close(); } catch { } const c = n.pc = P.connect(PRE + n.code, { reliable: true }); if (c) guestConn(n, c, 'p'); n.kt = setTimeout(knock, 9000);
+  };
+  P.on('open', () => { if (ok()) { n.pu = true; clearTimeout(n.kt); knock(); } }); P.on('disconnected', () => { if (P === n.peer) n.pu = false; });
+  P.on('error', e => { if (N !== n || P !== n.peer) return; clearTimeout(n.kt); if (P.destroyed) n.kt = setTimeout(() => N === n && P === n.peer && (n.lost || !n.conn) && p2pDial(n), 4000); else n.kt = setTimeout(knock, 2500); });
+  n.kt = setTimeout(() => { if (ok() && !P.open) p2pDial(n); }, 10000);
+}
+async function relDial(n) {                                   // 每次重撥都換一個代號，房主那邊才不會跟舊的混在一起
+  if (!Hub.on) return; const R = await Seal.room(n.code); if (N !== n) return; const T = RX + 'r/' + R.id, g = rid8(), put = o => Seal.pack(R.key, { ...o, g }).then(x => Hub.pub(T + '/h', x));
+  const old = n.pr; const c = n.pr = relConn(put); if (old && old !== n.conn) old.close(!old.open); let k = 0; const syn = () => { if (N !== n || n.pr !== c || c.open || c.dead) return; put({ k: 1 }); setTimeout(syn, k++ < 15 ? 1300 : 3000); };
+  Hub.sub(T + '/g/' + g, async u => { const f = await Seal.open(R.key, u); if (!f) return; if (f.k) { if (n.pr === c) c.up(); } else if (f.x && !c.open) { if (n.pr === c && N === n) { c.close(true); setTimeout(() => N === n && n.pr === c && relDial(n), 1500); } } else c.got(f); });
+  c.on('close', () => Hub.unsub(T + '/g/' + g)); guestConn(n, c, 'r'); syn(); const x = await Seal.pack(R.key, { x: 1, g }); c.bye = () => Hub.pub(T + '/h', x);
+}
+function joinWait(n) {                                        // 還沒連上時：說清楚現在卡在哪裡，並且一直幫他找
+  if (N !== n || n.got) return; const s = (Date.now() - n.t0) / 1000, up = Hub.up || n.pu;
+  const t = n.conn?.open ? '找到了，正在入座…' : n.mk?.away ? '<b>找到房間了！</b>房主暫時離開了遊戲畫面（可能正在傳連結），他一回來就會自動連上，不用重按。' : n.mk && s > 6 ? '<b>找到房間了！</b>正在等房主的手機回應。請他把遊戲畫面打開，就會自動連上。' : !up && s > 7 ? '這支手機連不上連線服務。請確認網路，或換個網路試試（例如關掉 Wi-Fi 改用行動網路）。會自動再試。' : s > 10 ? `還沒找到 ${esc(n.code)}。請確認房號沒打錯，並請房主把遊戲畫面打開。這裡會繼續找，不用重按。` : '連線通常要幾秒鐘。';
+  const h = s > 7 ? `連線檢查：配對服務 ${n.pu ? '✓' : '✗'}　中繼 ${Hub.on ? Hub.list.map(x => x ? '✓' : '✗').join(' ') : '✗'}　已等 ${s | 0} 秒` : '';
+  if (!$('jwt')) open(`<div class="head"><h2>正在加入 ${esc(n.code)}</h2>${X}</div><p id="jwt" role="status"></p><p class="note" id="jwc"></p><div class="btns"><button class="quiet" data-c="rejoin">改房號</button></div>`);
+  if ($('jwt').dataset.h !== t) { $('jwt').dataset.h = t; $('jwt').innerHTML = t; } $('jwc').textContent = h;
 }
 function guestMsg(d) {
   if (d.t === 'kick') { N.full = true; if (M) home(); else leave(); return joinPanel('房主請你離開了這間房。'); }
@@ -6693,14 +6817,14 @@ function guestMsg(d) {
   }
 }
 function leave() {
-  lobStop(); drawStop(); const n = N; N = null; lobOff(n); if (!n) return; clearInterval(n.iv); if (n.role === 'guest') wire(n.conn, { t: 'bye' });
-  setTimeout(() => { try { n.peer?.destroy(); } catch { } }, 150); $('wait').hidden = true;
+  lobStop(); drawStop(); const n = N; N = null; lobOff(n); if (!n) return; clearInterval(n.iv); clearTimeout(n.kt); if (n.role === 'guest') wire(n.conn, { t: 'bye' }); else waitDrop();
+  setTimeout(() => { try { n.peer?.destroy(); } catch { } if (n.role === 'guest') { try { n.conn?.close(); n.pr?.close(); } catch { } for (const f of n.un) f(); } else { for (const c of n.rg.values()) c.close(); setTimeout(() => { for (const f of n.off || []) f(); }, 300); } }, n.conn?.rel ? 450 : 150); $('wait').hidden = true;
 }
 
 /* ----- 連線畫面 ----- */
 function waitBox() {
   const e = $('wait'); let h = '';
-  if ((M || GD) && isGuest() && N.lost) h = '<b>和房主斷線了</b><span>正在重新連線，牌局會停在原處。</span><button class="quiet" data-w="home">離開</button>';
+  if ((M || GD) && isGuest() && N.lost) h = `<b>${N.mk?.away ? '房主暫時離開畫面' : '和房主斷線了'}</b><span>${N.mk?.away ? '他一回來就會自動接上' : '正在重新連線'}，牌局會停在原處。</span><button class="quiet" data-w="home">離開</button>`;
   else if (M && N && M.G.phase !== 'over') {
     const off = isHost() ? offline() : N.off.map((_, i) => i), nm = isHost() ? off.map(p => M.names[p]) : N.off;
     if (off.length) h = `<b>等 ${nm.map(esc).join('、')} 回來</b><span>牌局已暫停。用同一支手機、同一個瀏覽器打開房間連結就能接著打，房號 ${esc(N.code)}</span>` + (isHost() ? `<div class="btns">${off.map(p => `<button class="quiet" data-w="${p}">不等了，${esc(M.names[p])}換電腦打</button>`).join('')}</div>` : '');
@@ -6718,22 +6842,25 @@ function roomPanel(msg = '') {
   if (!N || M || DR || GD) return; const host = isHost(), nm = host ? N.seats.map(s => s && s.name) : N.lobby.names, you = host ? 0 : N.lobby.you, c = host ? cfg : N.lobby.cfg;
   const pi = document.activeElement?.id === 'lPw' ? [$('lPw').value, $('lPw').selectionStart] : null;   // 正在改密碼時有人進來，別打斷
   open(`<div class="head"><h2>房間 <span class="code">${esc(N.code)}</span></h2><button class="quiet" data-c="home">離開房間</button></div>
-  <p>${msg || (host ? (!N.up ? '正在開房…' : lobMode() === 'off' ? '大廳看不到這間房。把連結傳給朋友，打開就會進來。' : N.lb?.full ? '大廳的 8 個位子都滿了，先用連結邀朋友。' : !N.lb?.up ? '正在把房間放上大廳…' : lobMode() === 'pw' ? '大廳看得到這間房，要密碼才能進。用連結進來不用密碼。' : '大廳看得到這間房，誰都能進。也可以把連結傳給朋友。') : '等房主開始。')}</p>
-  <div class="seats">${nm.map((n, i) => `<div class="${n ? 'in' : ''}"><i style="--c:${AV[i][0]}">${n ? capFace(i) : ''}${c.draw === 0 ? `<em>${MJ.WIND[i]}</em>` : ''}</i><b>${n ? esc(n) : '空位'}</b><small>${i === 0 ? '房主' : n ? (i === you ? '你' : host && N.seats[i]?.on && (N.seats[i].v | 0) < VER ? '<u>舊版，請他重新整理</u>' : '已加入') : '開始時由電腦補'}</small>${host && i && n ? `<button class="kx ${N.kq === i ? 'on' : ''}" data-c="kk${i}" aria-label="請${esc(n)}離開">${N.kq === i ? '請出？' : '×'}</button>` : ''}</div>`).join('')}</div>
-  <p class="note">${c.len === '4' ? '一將' : '一圈'}・底 ${esc(c.pay.split(',')[0])}、每台 ${esc(c.pay.split(',')[1])}${host ? '' : '・每次思考 ' + esc(c.time) + ' 秒' + (nm.some(x => !x) ? '・電腦' + (LVN[c.level] || '普通') : '')}。${host ? '牌局在你的手機上執行，打牌時請讓這個畫面一直開著。' : ''}${recRoom() ? '<br><b class="rcn">這桌會留下牌局紀錄</b>，只記代號，不記名字。' : ''}</p>
+  <p>${host && N.back ? '<b>已接回原本的房間，房號沒變。</b>' : ''}${msg || (host ? (!N.up ? '正在開房…' : lobMode() === 'off' ? '大廳看不到這間房。把連結傳給朋友，打開就會進來。' : N.lb?.full && !Hub.up ? '大廳的 8 個位子都滿了，先用連結邀朋友。' : !N.lb?.up && !(N.rl2 && Hub.up) ? '正在把房間放上大廳…' : lobMode() === 'pw' ? '大廳看得到這間房，要密碼才能進。用連結進來不用密碼。' : '大廳看得到這間房，誰都能進。也可以把連結傳給朋友。') : N.lost ? (N.mk?.away ? '房主暫時離開了遊戲畫面，他一回來就會自動接上。' : '和房主斷線了，正在重新連線…') : '等房主開始。')}</p>
+  <div class="seats">${nm.map((n, i) => `<div class="${n ? 'in' : ''}"><i style="--c:${AV[i][0]}">${n ? capFace(i) : ''}${c.draw === 0 ? `<em>${MJ.WIND[i]}</em>` : ''}</i><b>${n ? esc(n) : '空位'}</b><small>${i === 0 ? '房主' : n ? (i === you ? '你' : host && N.seats[i]?.on && (N.seats[i].v | 0) < VER ? '<u>舊版，請他重新整理</u>' : host && N.seats[i]?.conn?.rel ? '已加入・中繼' : '已加入') : '開始時由電腦補'}</small>${host && i && n ? `<button class="kx ${N.kq === i ? 'on' : ''}" data-c="kk${i}" aria-label="請${esc(n)}離開">${N.kq === i ? '請出？' : '×'}</button>` : ''}</div>`).join('')}</div>
+  <p class="note">${c.len === '4' ? '一將' : '一圈'}・底 ${esc(c.pay.split(',')[0])}、每台 ${esc(c.pay.split(',')[1])}${host ? '' : '・每次思考 ' + esc(c.time) + ' 秒' + (nm.some(x => !x) ? '・電腦' + (LVN[c.level] || '普通') : '')}。${host ? '<b>傳完連結請回到這個畫面</b>，朋友才進得來。牌局在你的手機上執行，打牌時也要一直開著。' : ''}${recRoom() ? '<br><b class="rcn">這桌會留下牌局紀錄</b>，只記代號，不記名字。' : ''}</p>
   ${host ? `<div class="sg2"><div class="seg"><b>每次思考時間</b>${[3, 6, 10].map(t => `<button data-c="t${t}" class="${+cfg.time === t ? 'sel' : ''}" aria-pressed="${+cfg.time === t}">${t} 秒</button>`).join('')}</div><div class="seg"><b>電腦補位</b>${LVN.map((t, i) => `<button data-c="lv${i}" class="${+cfg.level === i ? 'sel' : ''}" aria-pressed="${+cfg.level === i}">${t}</button>`).join('')}</div></div><div class="seg lbs"><b>大廳</b>${Object.entries(LMODE).map(([k, t]) => `<button data-c="lo-${k}" class="${lobMode() === k ? 'sel' : ''}" aria-pressed="${lobMode() === k}">${t}</button>`).join('')}${lobMode() === 'pw' ? `<label>密碼<input id="lPw" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" value="${esc(cfg.pw)}"></label>` : ''}</div><div class="btns"><button class="main" data-c="begin" ${N.up ? '' : 'disabled'}>開始打牌</button><button class="quiet" data-c="share">傳送連結</button></div><input id="iLink" readonly aria-label="房間連結" value="${esc(link())}">` : ''}`);
   if (pi && $('lPw')) { $('lPw').focus(); $('lPw').value = pi[0]; $('lPw').setSelectionRange(pi[1], pi[1]); }
 }
 function joinPanel(msg = '', code = '') {
-  open(`<div class="head"><h2>加入房間</h2>${X}</div><p>${msg || '輸入房主給你的房號。'}</p><div class="jn"><label>你的名字<input id="jName" maxlength="6" autocomplete="off" value="${esc(cfg.name === '你' ? '' : cfg.name)}"></label><label>房號<input id="jCode" maxlength="5" autocomplete="off" autocapitalize="characters" value="${esc(code || N?.code || '')}"></label></div><div class="btns"><button class="main" data-c="join">加入</button></div>`);
+  open(`<div class="head"><h2>加入房間</h2>${X}</div><p>${msg || '輸入房主給你的房號。'}</p><div class="jn"><label>你的名字<input id="jName" maxlength="6" autocomplete="off" value="${esc(cfg.name === '你' ? '' : cfg.name)}"></label><label>房號<input id="jCode" maxlength="300" autocomplete="off" autocapitalize="characters" value="${esc(code || N?.code || '')}"></label></div><div class="btns"><button class="main" data-c="join">加入</button></div>`);
 }
 let lock; const awake = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch { } };
-document.addEventListener('visibilitychange', () => {          // 切回來立刻檢查連線
-  if (document.hidden || !N) return; awake();
-  if (isHost()) { N.seats.forEach(s => { if (s) s.seen = Math.max(s.seen || 0, Date.now() - 3000); }); if (N.peer.disconnected && !N.peer.destroyed) try { N.peer.reconnect(); } catch { } push(); }
-  else wire(N.conn, { t: 'pong' });
+let hidAt = 0; document.addEventListener('visibilitychange', () => {   // 切出去前留字條，切回來立刻檢查每一條連線
+  if (document.hidden) { hidAt = Date.now(); if (isHost()) { if (N.mk) Hub.keep(N.mk.t, N.mk.away, 600); if (N.rl2?.aw) Hub.keep(RX + 'l/r/' + N.rid, N.rl2.aw, 300); waitSave(N); } return; }
+  const now = Date.now(), gone = hidAt ? now - hidAt : 0; hidAt = 0; if (N || V) Hub.poke(); if (!N) return; awake();
+  if (isHost()) {
+    N.seats.forEach(s => { if (s) s.seen = Math.max(s.seen || 0, now - 3000); }); if (N.mk) Hub.keep(N.mk.t, N.mk.here, 600); relLobPub(N, true);
+    const P = N.peer; if (P && !P.destroyed) try { N.pt = now - 4000; if (gone > 4000 && !P.disconnected) P.disconnect(); if (P.disconnected) P.reconnect(); } catch { } push();   // 離開一陣子後，表面上「還連著」的線多半已經死了，直接換新的
+  } else { if (N.conn) N.last = Math.max(N.last, now - quietOf(N.conn) + 2500); wire(N.conn, { t: 'pong' }); }
 });
-addEventListener('pagehide', () => { if (isGuest()) wire(N.conn, { t: 'bye' }); });
+addEventListener('pagehide', () => { if (isGuest()) { if (N.conn?.rel) N.conn.bye?.(); else wire(N.conn, { t: 'bye' }); } else if (isHost() && N.mk) Hub.keep(N.mk.t, N.mk.away, 600); });
 
 /* ---------- 大廳：沒有自己的伺服器，改用配對服務上 8 個固定的「門牌」。房主把房間掛上一個空門牌，看大廳的人逐一敲門問房間資訊 ---------- */
 const LB = PRE + 'lob1-', LN = 8, LGONE = 9000, LMODE = { open: '自由進入', pw: '要密碼', off: '不顯示' }; let V = null;
@@ -6741,12 +6868,13 @@ const lobMode = () => LMODE[cfg.lob] ? cfg.lob : 'open', newPw = () => String(Ma
 const LOCK = '<svg class="lk" viewBox="0 0 24 24" role="img" aria-label="要密碼"><path d="M7 11V8a5 5 0 0 1 10 0v3" fill="none" stroke="#10355e" stroke-width="3"/><rect x="4" y="10.5" width="16" height="11" rx="3.5" fill="#ffd53d" stroke="#10355e" stroke-width="2.6"/><path d="M12 14.6v3" stroke="#10355e" stroke-width="2.8" stroke-linecap="round"/></svg>';
 
 /* 房主這邊 */
-function lobOff(n) { const L = n?.lb; if (!L) return; n.lb = null; clearTimeout(L.tm); try { L.peer?.destroy(); } catch { } }
-function lobOn(n) {                                           // 從第一個門牌開始找空的
-  if (N !== n || !n.up) return; if (lobMode() === 'off') return lobOff(n); if (n.lb) return;
-  const L = n.lb = { k: -1, up: false }, show = () => { if (N === n && !M) roomPanel(); };
+const lobOn = n => { relLobOn(n); relLobPub(n); plateOn(n); }, lobOff = n => { relLobOff(n); plateOff(n); };
+function plateOff(n) { const L = n?.lb; if (!L) return; n.lb = null; clearTimeout(L.tm); try { L.peer?.destroy(); } catch { } }
+function plateOn(n) {                                         // 從第一個門牌開始找空的
+  if (N !== n || !n.pu) return; if (lobMode() === 'off') return plateOff(n); if (n.lb) return;
+  const L = n.lb = { k: -1, up: false }, show = () => hostUp(n);
   const claim = k => {
-    if (N !== n || n.lb !== L) return; if (k >= LN) { L.full = true; show(); L.tm = setTimeout(() => { if (n.lb === L) { lobOff(n); lobOn(n); } }, 20000); return; }
+    if (N !== n || n.lb !== L) return; if (k >= LN) { L.full = true; show(); L.tm = setTimeout(() => { if (n.lb === L) { plateOff(n); plateOn(n); } }, 20000); return; }
     const P = L.peer = new Peer(LB + k, peerOpts());
     P.on('open', () => { if (n.lb !== L) return P.destroy(); L.k = k; L.up = true; show(); });
     P.on('disconnected', () => { L.up = false; });
@@ -6758,7 +6886,7 @@ function lobOn(n) {                                           // 從第一個門
   };
   claim(0);
 }
-const lobInfo = n => ({ t: 'room', s: n.seats.map(s => s && s.name), lock: lobMode() === 'pw', p: !M ? '' : M.over ? '剛打完' : `${MJ.WIND[M.round]}風${MJ.WIND[(M.dealer - (M.first || 0) + 4) % 4]}局`, c: { len: cfg.len, pay: cfg.pay, time: String(M ? M.limit : cfg.time) } });
+const lobInfo = n => ({ t: 'room', i: n.rid, s: n.seats.map(s => s && s.name), lock: lobMode() === 'pw', p: !M ? '' : M.over ? '剛打完' : `${MJ.WIND[M.round]}風${MJ.WIND[(M.dealer - (M.first || 0) + 4) % 4]}局`, c: { len: cfg.len, pay: cfg.pay, time: String(M ? M.limit : cfg.time) } });
 function lobMsg(n, c, d) {
   if (d.t === 'q') return wire(c, lobInfo(n)); if (d.t !== 'in') return;
   const key = String(d.key || '').slice(0, 60), now = Date.now();
@@ -6766,10 +6894,28 @@ function lobMsg(n, c, d) {
   if (!n.seats.some((s, i) => !s || i && s.key === key)) return wire(c, { t: 'full' });
   if (lobMode() === 'pw') {                                   // 猜錯太多次就先停一分鐘，免得有人一直亂試
     if (now < (n.bad?.till || 0)) return wire(c, { t: 'no', wait: Math.ceil((n.bad.till - now) / 1000) });
-    if (String(d.pw || '') !== cfg.pw) { const b = n.bad ??= { n: 0, till: 0 }; if (++b.n % 8 === 0) b.till = now + 60000; return wire(c, { t: 'no', wait: b.till > now ? 60 : 0 }); }
+    if (d.pw === undefined || d.pw === null) return wire(c, { t: 'no', first: 1 }); if (String(d.pw) !== cfg.pw) { const b = n.bad ??= { n: 0, till: 0 }; if (++b.n % 8 === 0) b.till = now + 60000; return wire(c, { t: 'no', wait: b.till > now ? 60 : 0 }); }
   }
   wire(c, { t: 'ok', code: n.code });
 }
+/* 大廳也走中繼：房主每 6 秒報一次平安（伺服器會留著最後一張），看大廳的人一連上就看得到。要進房時再交換一次性的鑰匙，密碼和房號不會被旁人看到 */
+const LKEY = () => Seal.room('lobby*'), ecKey = () => SUB.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']), ecPub = async k => Seal.b64(new Uint8Array(await SUB.exportKey('raw', k.publicKey)));
+const ecMix = async (k, s) => SUB.deriveKey({ name: 'ECDH', public: await SUB.importKey('raw', Seal.un64(s), { name: 'ECDH', namedCurve: 'P-256' }, false, []) }, k.privateKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+async function relLobOn(n) {
+  if (!Hub.on || N !== n || !n.mk || n.rl2 || lobMode() === 'off') return; const L = n.rl2 = { ans: new Map() }; const kp = await ecKey(), pk = await ecPub(kp), lk = (await LKEY()).key; if (N !== n || n.rl2 !== L) return; L.pk = pk; L.lk = lk;
+  Hub.sub(RX + 'l/in/' + n.rid, async u => {
+    const f = await Seal.open(lk, u); if (!f || N !== n || n.rl2 !== L || !/^[a-z0-9]{8}$/.test(f.v)) return; let key, o; try { key = await ecMix(kp, f.k); o = await Seal.open(key, Seal.un64(f.c)); } catch { return; } if (!o) return;
+    let a = L.ans.get(f.q); if (!a) { lobMsg(n, { open: true, send: s => { a = JSON.parse(s); } }, { t: 'in', pw: o.pw, key: o.key }); if (L.ans.size > 80) L.ans.clear(); L.ans.set(f.q, a); }   // 同一次詢問只算一次，密碼猜錯才不會重複計數
+    if (a) Hub.pub(RX + 'l/out/' + f.v, await Seal.pack(key, { ...a, q: f.q }));
+  });
+  Hub.sub(RX + 'l/q', () => { if (Date.now() - (L.qt || 0) > 700) { L.qt = Date.now(); relLobPub(n, true); } });   // 有人打開大廳：馬上回一聲，不用等下一次報平安
+  relLobPub(n, true); L.iv = setInterval(() => relLobPub(n, true), 6000);
+}
+async function relLobPub(n, must) {
+  const L = n.rl2; if (!L?.pk || N !== n) return; const o = { ...lobInfo(n), k: L.pk }, j = JSON.stringify(o); if (!must && j === L.j) return; L.j = j; o.at = Date.now();
+  const [u, a] = await Promise.all([Seal.pack(L.lk, o), Seal.pack(L.lk, { ...o, away: 1 })]); if (N !== n || n.rl2 !== L) return; L.aw = a; Hub.keep(RX + 'l/r/' + n.rid, document.hidden ? a : u, 300);
+}
+function relLobOff(n) { const L = n?.rl2; if (!L) return; n.rl2 = null; clearInterval(L.iv); Hub.unsub(RX + 'l/q'); Hub.unsub(RX + 'l/in/' + n.rid); Hub.drop(RX + 'l/r/' + n.rid); }
 function kick(p) {                                            // 請人離開：打牌中位子由電腦接手，這間房不能再進來
   const s = N?.seats[p]; if (!isHost() || !p || !s) return; (N.ban ??= new Set()).add(s.key); wire(s.conn, { t: 'kick' }); const c = s.conn; s.conn = null; setTimeout(() => { try { c?.close(); } catch { } }, 400);
   if (M) toBot(p); else { N.seats[p] = null; push(); roomPanel(); }
@@ -6779,7 +6925,23 @@ function kickPanel() {
 }
 
 /* 看大廳的人這邊 */
-function lobStop() { const v = V; V = null; if (!v) return; clearInterval(v.iv); try { v.peer?.destroy(); } catch { } }
+/* 看大廳：中繼這邊 */
+async function relLobby(v) {
+  if (!Hub.on) return; const q = () => { if (V !== v) return; for (const ms of [150, 1200]) setTimeout(() => V === v && Hub.pub(RX + 'l/q', new Uint8Array([49])), ms); };
+  v.off = [Hub.hold(), Hub.watch(up => { if (up) { v.rs ||= Date.now(); q(); } if (V === v) lobDraw(); })]; if (Hub.up) { v.rs = Date.now(); q(); } const lk = (await LKEY()).key; if (V !== v) return; v.lk = lk; v.off.push(() => Hub.unsub(RX + 'l/r/#'));
+  Hub.sub(RX + 'l/r/#', async (u, rid) => {
+    if (!u.length) { if (V === v && v.X.delete(rid)) { if (v.ask?.k === 'r' + rid) { v.ask = null; lobby('這間房剛剛關掉了。'); } else lobDraw(); } return; }
+    const d = await Seal.open(lk, u); if (V !== v || !lobOk(d) || !/^[a-z0-9]{8}$/.test(rid)) return; const p = v.X.get(rid), now = Date.now(); if (p && d.at < p.ts) return;
+    v.X.set(rid, { d: lobFmt(d), pk: d.k, ts: d.at, at: now, away: !!d.away || !p && Math.abs(now - d.at) > 25000 }); lobDraw();
+  });
+}
+async function relAsk(v, rid, pw) {
+  const r = v.X.get(rid), A = v.ask, q = rid8(); v.me ??= rid8(); v.kp ??= await ecKey(); const key = await ecMix(v.kp, r.pk), pk = await ecPub(v.kp), t = RX + 'l/out/' + v.me; if (V !== v || v.ask !== A) return;
+  Hub.sub(t, async u => { const d = await Seal.open(key, u); if (V === v && v.ask === A && d?.q === q) { Hub.unsub(t); lobAns('r' + rid, d); } });
+  const c = Seal.b64(await Seal.pack(key, { pw, key: me })), go1 = async () => { if (V !== v || v.ask !== A) return; Hub.pub(RX + 'l/in/' + rid, await Seal.pack(v.lk, { v: v.me, k: pk, q, c })); setTimeout(go1, 1500); }; go1();
+}
+const lobD = k => V && (typeof k === 'string' ? (r => r && { ...r.d, away: r.away })(V.X.get(k.slice(1))) : V.R[k]?.d);
+function lobStop() { const v = V; V = null; if (!v) return; clearInterval(v.iv); for (const f of v.off) f(); try { v.peer?.destroy(); } catch { } }
 function lobKnock(k) {
   const v = V, r = v.R[k]; if (r.c || !v.peer?.open) return; const c = v.peer.connect(LB + k, { reliable: true }); if (!c) return; r.c = c; r.t0 = Date.now();
   c.on('open', () => { r.at = Date.now(); wire(c, { t: 'q' }); });
@@ -6797,48 +6959,54 @@ function lobPeer() {
 }
 function lobby(msg = '') {
   if (!V) {
-    const v = V = { R: Array.from({ length: LN }, () => ({ st: '?', t0: Date.now() })), t0: Date.now() }; let n = 0; lobPeer();
+    const v = V = { R: Array.from({ length: LN }, () => ({ st: '?', t0: Date.now() })), X: new Map(), off: [], t0: Date.now() }; let n = 0; lobPeer(); relLobby(v);
     v.iv = setInterval(() => {
       if ($('pan').hidden || !$('lbl') && !$('lpw')) return lobStop(); if (document.hidden) return; const now = Date.now(); n++;
       v.R.forEach((r, k) => {
         if (V !== v) return; if (r.c?.open && n % 3 === 0) wire(r.c, { t: 'q' });
         if (r.c && now - (r.at || r.t0) > (r.d ? LGONE : 12000)) lobGone(k); else if (!r.c && r.st === 'no' && now - r.t0 > 5000) lobKnock(k);
       });
-      if (V === v && v.ask && now - v.ask.t > 8000) { v.ask = null; lobby('這間房沒有回應，請再試一次。'); }
+      if (V !== v) return; for (const [k, r] of v.X) if (now - r.at > 300000) { v.X.delete(k); lobDraw(); } else if (!r.away && now - r.at > 20000) { r.away = true; lobDraw(); }
+      const w = v.ask, y = w && typeof w.k === 'string', gone = y && v.X.get(w.k.slice(1))?.away; if (w && gone && !w.say) { w.say = 1; lobby('房主暫時離開了遊戲畫面，等他回來就會自動進去。'); }
+      if (w && now - w.t > (gone ? 180000 : y ? 15000 : 8000)) { v.ask = null; lobby('這間房沒有回應，請再試一次。'); }
       if (v.peer.disconnected && !v.peer.destroyed) try { v.peer.reconnect(); } catch { }
     }, 1000);
   }
   open(`<div class="head"><h2>大廳</h2><div class="hb"><button class="quiet" data-c="mkr">我要開房</button>${X}</div></div>${msg ? `<p class="lbm" role="status">${esc(msg)}</p>` : ''}<div id="lbl" aria-live="polite"></div>
-  <div class="lbj"><label>你的名字<input id="jName" maxlength="6" autocomplete="off" value="${esc(cfg.name === '你' ? '' : cfg.name)}"></label><label>有房號<input id="jCode" maxlength="5" autocomplete="off" autocapitalize="characters" placeholder="5 個英數字"></label><button class="quiet" data-c="join">用房號加入</button></div>`); lobDraw();
+  <div class="lbj"><label>你的名字<input id="jName" maxlength="6" autocomplete="off" value="${esc(cfg.name === '你' ? '' : cfg.name)}"></label><label>有房號<input id="jCode" maxlength="300" autocomplete="off" autocapitalize="characters" placeholder="5 個英數字"></label><button class="quiet" data-c="join">用房號加入</button></div>`); lobDraw();
 }
+const lobFmt = d => ({ i: d.i, s: d.s.map(x => x ? cleanName(x) : null), lock: !!d.lock, p: String(d.p || '').slice(0, 6), len: d.c.len === '4' ? '一將' : '一圈', pay: d.c.pay.split(','), time: +d.c.time || 10 });
 const lobOk = d => d && Array.isArray(d.s) && d.s.length === 4 && d.s[0] && d.c && /^\d{1,3},\d{1,3}$/.test(d.c.pay);
 function lobGot(k, d) {
   const v = V, r = v.R[k];
-  if (d.t === 'room' && lobOk(d)) { r.d = { s: d.s.map(x => x ? cleanName(x) : null), lock: !!d.lock, p: String(d.p || '').slice(0, 6), len: d.c.len === '4' ? '一將' : '一圈', pay: d.c.pay.split(','), time: +d.c.time || 10 }; r.st = 'on'; return lobDraw(); }
-  if (v.ask?.k !== k) return; v.ask = null;
+  if (d.t === 'room' && lobOk(d)) { r.d = lobFmt(d); r.st = 'on'; return lobDraw(); }
+  if (v.ask?.k === k) lobAns(k, d);
+}
+function lobAns(k, d) {
+  V.ask = null;
   if (d.t === 'ok') { lobStop(); return joinRoom(String(d.code)); }
-  if (d.t === 'no') return pwPanel(k, d.wait ? `猜錯太多次了，請等 ${+d.wait || 60} 秒再試。` : '密碼不對，再試一次。');
+  if (d.t === 'no') return pwPanel(k, d.wait ? `猜錯太多次了，請等 ${+d.wait || 60} 秒再試。` : d.first ? '' : '密碼不對，再試一次。');
   lobby(d.t === 'full' ? '這間房剛剛坐滿了。' : '房主沒有開放你進這間房。');
 }
 function lobDraw() {
-  const v = V, e = $('lbl'); if (!v || !e) return; const L = v.R.flatMap((r, k) => r.d ? [{ k, ...r.d, n: r.d.s.filter(Boolean).length }] : []).sort((a, b) => (a.n > 3) - (b.n > 3) || !!a.p - !!b.p || a.k - b.k), wait = v.R.some(r => r.st === '?');
-  put(e, L.map(r => `<div class="lr ${r.n > 3 ? 'fu' : ''}"><div class="lc" aria-hidden="true">${r.s.map((n, i) => `<i style="--c:${AV[i][0]}">${n ? capFace(i) : ''}</i>`).join('')}</div><div class="lt"><b>${esc(r.s[0])}的房間${r.lock ? LOCK : ''}</b><small>${r.len}・底${r.pay[0]}台${r.pay[1]}・${r.time}秒${r.s.slice(1).some(Boolean) ? '・和' + r.s.slice(1).filter(Boolean).map(esc).join('、') : ''}</small><em class="${r.p ? 'pl' : ''}">${r.p ? (r.p === '剛打完' ? r.p : '打牌中 ' + esc(r.p)) : '等人中'}・${r.n}／4 人</em></div><button class="${r.n > 3 ? 'quiet' : 'main'}" data-c="in${r.k}" ${r.n > 3 ? 'disabled' : ''} aria-label="${r.n > 3 ? '滿了' : '進入' + esc(r.s[0]) + '的房間'}">${r.n > 3 ? '滿了' : '進入'}</button></div>`).join('')
-    || `<div class="lb0">${v.err ? '<b>連不上配對服務</b><span>請確認網路，會自動再試。</span>' : wait ? '<b>正在看誰在線上…</b><span>通常幾秒鐘就會出現。</span>' : '<b>現在沒有人開房</b><span>你可以先開一間，朋友進大廳就看得到。</span>'}</div>`);
+  const v = V, e = $('lbl'); if (!v || !e) return; const now = Date.now(), L = [...[...v.X].map(([i, r]) => ({ k: 'r' + i, away: r.away, ...r.d })), ...v.R.flatMap((r, k) => r.d && !v.X.has(r.d.i) ? [{ k, ...r.d }] : [])].map(r => ({ ...r, n: r.s.filter(Boolean).length })).sort((a, b) => (a.n > 3) - (b.n > 3) || !!a.away - !!b.away || !!a.p - !!b.p || (String(a.k) < String(b.k) ? -1 : 1)), wait = v.R.some(r => r.st === '?') && !(v.rs && now - v.rs > 3000), off = v.err && !Hub.up;
+  put(e, L.map(r => `<div class="lr ${r.n > 3 ? 'fu' : ''}"><div class="lc" aria-hidden="true">${r.s.map((n, i) => `<i style="--c:${AV[i][0]}">${n ? capFace(i) : ''}</i>`).join('')}</div><div class="lt"><b>${esc(r.s[0])}的房間${r.lock ? LOCK : ''}</b><small>${r.len}・底${r.pay[0]}台${r.pay[1]}・${r.time}秒${r.s.slice(1).some(Boolean) ? '・和' + r.s.slice(1).filter(Boolean).map(esc).join('、') : ''}</small><em class="${r.p || r.away ? 'pl' : ''}">${r.away ? '房主暫時離開' : r.p ? (r.p === '剛打完' ? r.p : '打牌中 ' + esc(r.p)) : '等人中'}・${r.n}／4 人</em></div><button class="${r.n > 3 ? 'quiet' : 'main'}" data-c="in${r.k}" ${r.n > 3 ? 'disabled' : ''} aria-label="${r.n > 3 ? '滿了' : '進入' + esc(r.s[0]) + '的房間'}">${r.n > 3 ? '滿了' : '進入'}</button></div>`).join('')
+    || `<div class="lb0">${off ? '<b>連不上配對服務</b><span>請確認網路，會自動再試。</span>' : wait ? '<b>正在看誰在線上…</b><span>通常幾秒鐘就會出現。</span>' : '<b>現在沒有人開房</b><span>你可以先開一間，朋友進大廳就看得到。</span>'}</div>`);
 }
 function lobName() { const e = $('jName'); if (!e) return; cfg.name = cleanName(e.value); $('iName').value = cfg.name; save('mj.cfg', cfg); }
 function lobIn(k, pw) {
-  const v = V, r = v?.R[k]; if (!r?.d || !r.c?.open) return lobby('這間房剛剛關掉了。'); lobName(); if (r.d.lock && pw === undefined) return pwPanel(k);
-  v.ask = { k, t: Date.now() }; wire(r.c, { t: 'in', pw, key: me }); const b = $('card').querySelector(pw === undefined ? `[data-c=in${k}]` : '[data-c=pwgo]'); if (b) { b.disabled = true; b.textContent = '進入中…'; }
+  const v = V, d = lobD(k), far = typeof k === 'string'; if (!d || !far && !v.R[k].c?.open) return lobby('這間房剛剛關掉了。'); lobName(); if (d.lock && pw === undefined) return pwPanel(k);
+  v.ask = { k, t: Date.now() }; far ? relAsk(v, k.slice(1), pw) : wire(v.R[k].c, { t: 'in', pw, key: me }); const b = $('card').querySelector(pw === undefined ? `[data-c=in${k}]` : '[data-c=pwgo]'); if (b) { b.disabled = true; b.textContent = '進入中…'; }
 }
 function pwPanel(k, msg = '') {
-  const d = V?.R[k]?.d; if (!d) return lobby('這間房剛剛關掉了。'); V.pk = k;
+  const d = lobD(k); if (!d) return lobby('這間房剛剛關掉了。'); V.pk = k;
   open(`<div class="head"><h2>${esc(d.s[0])}的房間</h2><button class="quiet" data-c="lob">回大廳</button></div><p role="status" class="${msg ? 'lbm' : ''}">${msg || '這間房要密碼，請問房主 4 位數字。'}</p><div class="lpr"><input id="lpw" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" aria-label="房間密碼"><button class="main" data-c="pwgo">進入</button></div>`); $('lpw').focus();
 }
 $('card').addEventListener('input', e => { const t = e.target; if (t.id !== 'lpw' && t.id !== 'lPw') return; const v = t.value.normalize('NFKC').replace(/\D/g, '').slice(0, 4); if (v !== t.value) t.value = v; if (t.id === 'lPw' && v.length === 4) { cfg.pw = v; save('mj.cfg', cfg); } });
 $('card').addEventListener('focusout', e => { if (e.target.id === 'lPw' && e.target.value.length < 4) e.target.value = cfg.pw; });
 $('card').addEventListener('keydown', e => { if (e.key !== 'Enter' || e.isComposing) return; const c = { lpw: 'pwgo', jCode: 'join', rcU: 'rcgo', rcI: 'rcok' }[e.target.id]; if (c) { e.preventDefault(); $('card').querySelector(`[data-c=${c}]`).click(); } });
 addEventListener('pagehide', () => { if (isHost()) lobOff(N); lobStop(); });
-addEventListener('pageshow', e => { if (e.persisted && isHost()) lobOn(N); });
+addEventListener('pageshow', e => { if (!e.persisted) return; if (N || V) Hub.poke(); if (isHost()) { lobOn(N); if (N.mk) Hub.keep(N.mk.t, N.mk.here, 600); } });
 
 /* ---------- 四格漫畫：黑白網點，每格一個大字（東南西北）＋一隻固定跟著風位的牌牌，只有泳帽有顏色 ----------
    大字字形取自 Reggae One（SIL Open Font License 1.1，Copyright 2020 The Reggae Project Authors） */
@@ -6904,7 +7072,7 @@ function drawEnd() {
 }
 function drawStop() { if (DR) clearInterval(DR.iv); DR = GD = null; drawHide(); }
 
-const VER = 6;                                                // 連線內容有變就加一，房主才看得出誰還開著舊版
+const VER = 7;                                                // 連線內容有變就加一，房主才看得出誰還開著舊版
 async function verChk() { if (M || N || DR || !/^http/.test(location.protocol)) return; try { const r = await fetch(location.pathname, { method: 'HEAD', cache: 'no-store' }); if (Date.parse(r.headers.get('last-modified')) > Date.parse(document.lastModified) + 3000) $('upd').hidden = false; } catch { } }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) verChk(); }); setTimeout(verChk, 2500); $('upd').onclick = () => location.reload();
 
@@ -7066,7 +7234,7 @@ $('card').addEventListener('click', e => {
 $('iName').value = cfg.name; save('mj.cfg', cfg); joinRoom($('jCode').value); }
   if (c === 'share') { const u = link(), done = () => { e.target.textContent = '已複製連結'; }, pick = () => { $('iLink').classList.add('on'); $('iLink').select(); }; navigator.share ? navigator.share({ title: '一起游泳吧!', text: '來打麻將，房號 ' + N.code, url: u }).catch(() => { }) : navigator.clipboard?.writeText(u).then(done, pick) ?? pick(); } if (c === 'home') quit(); if (c === 'stat') statPanel(); if (c === 'tai') taiPanel();
   if (c === 'lob') lobby(); if (c === 'mkr') { lobName(); if (cfg.name === '朋友') cfg.name = '你'; $('iName').value = cfg.name; hostRoom(); } if (c === 'kp') kickPanel();
-  if (/^in\d$/.test(c)) lobIn(+c[2]); if (/^ko\d$/.test(c)) { close(); kick(+c[2]); }
+  if (/^in(\d|r[a-z0-9]{8})$/.test(c)) lobIn(c[2] === 'r' ? c.slice(2) : +c[2]); if (c === 'rejoin') { const k = N?.code || ''; leave(); joinPanel('', k); } if (/^ko\d$/.test(c)) { close(); kick(+c[2]); }
   if (c === 'pwgo') { const v = $('lpw').value; if (v.length === 4) lobIn(V?.pk, v); else $('lpw').focus(); }
   if (/^kk\d$/.test(c) && isHost()) { const p = +c[2], n = N; if (n.kq === p) { n.kq = 0; kick(p); } else { n.kq = p; roomPanel(); setTimeout(() => { if (N === n && n.kq === p) { n.kq = 0; if (!M) roomPanel(); } }, 4000); } }
   if (/^lo-/.test(c) && isHost()) { cfg.lob = c.slice(3); if (!/^\d{4}$/.test(cfg.pw || '')) cfg.pw = newPw(); save('mj.cfg', cfg); cfg.lob === 'off' ? lobOff(N) : lobOn(N); roomPanel(); }
@@ -7091,6 +7259,6 @@ $('bStart').onclick = () => { leave(); readCfg(); start(); }; $('bRoom').onclick
 $('bResume').onclick = () => { const m = load('mj.match', null), r = load('mj.room', null); if (m) r ? hostRoom(r) : play(m); };
 $('bStats').onclick = statPanel; $('bTai2').onclick = taiPanel; $('bMenu').onclick = menu; $('bSet').onclick = () => setPg(true);
 $('pgSet').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.id === 'bSetOk') return setPg(false); $(b.dataset.s).selectedIndex = +b.dataset.j; for (const x of b.parentNode.children) x.setAttribute('aria-checked', x === b); readCfg(); rule(); click(900, .03); };
-home(); if (fxOn()) setTimeout(initFx, 1200); const inv = location.hash.slice(1); if (/^[A-Za-z0-9]{5}$/.test(inv)) joinPanel('', inv.toUpperCase());
+home(); if (fxOn()) setTimeout(initFx, 1200); const inv = location.hash.slice(1); const wt = waitLoad(); if (wt && (inv.toUpperCase() === wt.code || !inv)) { const r = load('mj.room', null); wt.m && r && load('mj.match', null) ? hostRoom(r) : hostRoom(null, wt); } else if (/^[A-Za-z0-9]{5}$/.test(inv)) joinPanel('', inv.toUpperCase());
 }
 </script></body></html>
