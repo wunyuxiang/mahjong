@@ -6556,7 +6556,10 @@ vec2 e=min(u,1.-u)*B;float a=smoothstep(.012,.07,m)*smoothstep(0.,7.,min(e.x,e.y
 /* ---------- 搓牌：喊聽後摸到的牌先蓋著，用拇指由下往上推開。
    沒自摸：房主馬上替你打出去，別人照常繼續，只有自己的畫面先停住，搓完再補上；自摸：大家等你搓完，一起看胡牌 ---------- */
 const RB = (() => {
-  const e = $('rub'), INK = '#10355e', SK = '#ffcf9f', SH = '#f3ab74', IN = .2, AUTO = 1.4, TX = .06, Y0 = .47, Y1 = -.48, cl = x => x < 0 ? 0 : x > 1 ? 1 : x, mix = (a, b, k) => a + (b - a) * k, out3 = x => 1 - (1 - x) ** 3, back = k => 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2;
+  const e = $('rub'), INK = '#10355e', SK = '#ffcf9f', SH = '#f3ab74', IN = .2, HALF = .5, AUTO = 1.4, TX = .06, Y0 = .47, Y1 = -.48, cl = x => x < 0 ? 0 : x > 1 ? 1 : x, mix = (a, b, k) => a + (b - a) * k, out3 = x => 1 - (1 - x) ** 3, back = k => 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2;
+  /* 只露出下半部時分不出來的牌：萬子全部；筒子 4 5、6 7 8；條子 3 4 5、6 7 9。其他（含字牌）一看就知道是哪張 */
+  const look = t => t < 9 ? 'w' : t > 26 ? 'z' + t : t < 18 ? 'd' + '123446669'[t - 9] : 's' + '123336686'[t - 18];
+  const maybe = () => { const G = M.G, h = G.hands[0].slice(), i = h.indexOf(G.drawn); if (i < 0) return true; h.splice(i, 1); return MJ.waits(h, G.melds[0].length).some(t => look(t) === look(G.drawn)); };
   let s = null, out = null, done = '', raf = 0, wd = 0, prev = 0, nz = null, el = null;
   const can = () => { const G = M?.G; return !!G && cfg.rub !== 0 && !calm.matches && G.phase === 'turn' && G.turn === 0 && G.ting[0] && G.drawn !== null && tkOf(0) === null && stKey(M) !== done && !document.hidden && !washing && $('pan').hidden && $('win').hidden && !$('table').hidden; };
   /* 沙沙聲：一段循環的雜訊，音量跟著手指速度 */
@@ -6600,22 +6603,22 @@ const RB = (() => {
     const g = s.gc, { w, h } = s, y = s.hi + h / 2 - w * .05; g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, w, h); g.drawImage(s.cv, 0, 0, w, h); g.globalCompositeOperation = 'destination-out'; g.fillStyle = '#000'; for (let i = 0; i < 6; i++) { const q = y + w * .022 * (i - 1), e = w * .09; g.globalAlpha = i === 5 ? 1 : .3; g.beginPath(); g.moveTo(0, q + e); g.quadraticCurveTo(w * (.5 + TX), q - e, w, q + e); g.lineTo(w, h + e * 2); g.lineTo(0, h + e * 2); g.fill(); } g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
   }
   function frame(now) {
-    raf = 0; const S = s; if (!S) return; const re = (now - prev) / 1000 || .016, dt = Math.min(.05, re); prev = now; S.t += Math.min(.15, re); const t = S.t, u = cl((t - IN) / AUTO), lim = t > 4.3;
+    raf = 0; const S = s; if (!S) return; const re = (now - prev) / 1000 || .016, dt = Math.min(.05, re); prev = now; S.t += Math.min(.15, re); const t = S.t, u1 = cl((t - IN) / HALF), u2 = cl((t - IN - HALF) / (AUTO - HALF)), u = S.half ? u1 : u2, lim = t > 4.3;
     if (S.end === undefined) {
-      /* 自動：直直往上推，中間慢一下再推到頂；自己搓：拇指跟著手指上下，左右不動 */
-      const x = S.w * TX, y = S.user ? S.py + (S.uy - S.py) * Math.min(1, dt * 26) : S.h * mix(Y0, Y1, u - .07 * Math.sin(u * 12.566)), v = Math.abs(y - S.py) / Math.max(re, .001) / S.w; S.v = mix(S.v, v, .3); S.px = x; S.py = y;
+      /* 自動：直直往上推到一半；還有可能是要的牌才慢慢推到頂，不可能就停。自己搓：拇指跟著手指上下，左右不動 */
+      const x = S.w * TX, y = S.user ? S.py + (S.uy - S.py) * Math.min(1, dt * 26) : S.h * (u1 < 1 ? Y0 * (.5 + .5 * Math.cos(u1 * 3.1416)) : S.half ? 0 : Y1 * u2 ** 1.35), v = Math.abs(y - S.py) / Math.max(re, .001) / S.w; S.v = mix(S.v, v, .3); S.px = x; S.py = y;
       if (y < S.hi) { const d = (S.hi - y) / S.h; S.hi = y; sndV(Math.min(.14, S.v * .1)); if (v > .35 && Math.random() < .6) { const q = S.w * (Math.random() < .6 ? -.48 + Math.random() * .3 : .3 + Math.random() * .18); S.pt.push({ x: q, y: y - S.w * .05 + S.w * .2 * (q / S.w) ** 2, vx: q * .8, vy: -50 - Math.random() * 80, r: S.w * (.012 + Math.random() * .018), t: 0, l: .35 }); } S.tick += d; if (S.tick > .11) { S.tick = 0; try { cfg.snd && navigator.vibrate?.(6); } catch { } } } else sndV(0);
-      wipe(); if (S.fast || lim || S.hi < S.h * (S.user ? -.4 : Y1 + .002) || !S.user && u >= 1) { S.end = t; sndOff(); if (S.win) { tone([[.02, 784, .14], [.12, 988, .14], [.22, 1319, .4]], 'triangle', .16); try { cfg.snd && navigator.vibrate?.([0, 30, 40, 90]); } catch { } } else click(700, .05); }
+      wipe(); if (S.fast || lim || S.hi < S.h * (S.half ? S.user ? .02 : -1 : S.user ? -.4 : Y1 + .002) || !S.user && u >= 1) { S.end = t; sndOff(); if (S.win) { tone([[.02, 784, .14], [.12, 988, .14], [.22, 1319, .4]], 'triangle', .16); try { cfg.snd && navigator.vibrate?.([0, 30, 40, 90]); } catch { } } else click(700, .05); }
     }
     for (const p of S.pt) { p.t += dt; p.vy += 500 * dt; p.x += p.vx * dt; p.y += p.vy * dt; } S.pt = S.pt.filter(p => p.t < p.l);
     const i = back(cl(t / IN)), a = S.end === undefined ? 0 : t - S.end, cv = cl(a / .12), ho = cl((a - (S.fast ? .04 : .1)) / .22), sh = (1 - i) * S.h * .9 + ho * ho * (VH - S.cy + S.h * .75), wob = S.end === undefined ? .005 * Math.sin(t * 19) * Math.min(1, S.v) : 0; e.style.setProperty('--d', cl(t / IN));
     el.t.style.transform = `translate(0,${((1 - i) * S.h * .55).toFixed(1)}px) rotate(${(wob + (S.win && a > 0 ? .05 * Math.sin(a * 40) * Math.exp(-a * 7) : 0)).toFixed(4)}rad) scale(${(mix(.55, 1, i) * (S.win && a > 0 ? 1 + .12 * out3(cl(a / .16)) : 1)).toFixed(4)})`; el.t.style.opacity = cl(t / .1); el.c.style.opacity = 1 - cv; el.b.style.transform = `translate(${(ho * S.w * .7).toFixed(1)}px,${sh.toFixed(1)}px)`; el.f.style.transform = el.b.style.transform; thumb(S.px, S.py, 0, 0, 1); if (S.win && a > 0) e.classList.add('won');
     if (el.h) el.h.style.opacity = S.user || S.end !== undefined ? 0 : cl((t - .35) / .2);
-    if (S.end !== undefined && a > (S.win ? .62 : S.fast ? .2 : .42)) return finish(); raf = requestAnimationFrame(frame);
+    if (S.end !== undefined && a > (S.win ? .62 : S.fast ? .2 : S.half ? .36 : .42)) return finish(); raf = requestAnimationFrame(frame);
   }
   const rect = () => { const o = s || out; return o ? [o.cx - o.w / 2, o.cy - o.h / 2, o.w] : null; };
   function start() {
-    clear(); const n = load('mj.rub', 0); s = { k: stKey(M), id: M.id, no: M.no, tile: M.G.drawn, win: !!MJ.turnOpts(M, 0).hu, t: 0, px: 0, py: 0, v: 0, pt: [], tick: 0, hint: n < 3 }; if (n < 3) save('mj.rub', n + 1); tsClose(); emClose(); s.hi = 1e4; layout(); s.px = s.w * TX; s.py = s.hi = s.h * Y0; wipe(); e.className = ''; e.hidden = false; sndOn(); prev = performance.now(); raf = requestAnimationFrame(frame); clearTimeout(wd); { const S = s; wd = setTimeout(() => { if (s === S) finish(); }, 6500); }   // 動畫卡住也一定會收掉
+    clear(); const win = !!MJ.turnOpts(M, 0).hu, half = !win && !maybe(), n = half ? 9 : load('mj.rub', 0); s = { half, k: stKey(M), id: M.id, no: M.no, tile: M.G.drawn, win, t: 0, px: 0, py: 0, v: 0, pt: [], tick: 0, hint: n < 3 }; if (n < 3) save('mj.rub', n + 1); tsClose(); emClose(); s.hi = 1e4; layout(); s.px = s.w * TX; s.py = s.hi = s.h * Y0; wipe(); e.className = ''; e.hidden = false; sndOn(); prev = performance.now(); raf = requestAnimationFrame(frame); clearTimeout(wd); { const S = s; wd = setTimeout(() => { if (s === S) finish(); }, 6500); }   // 動畫卡住也一定會收掉
   }
   /* 搓完：把這段時間發生的事一次補上 */
   function finish() {
@@ -6634,7 +6637,7 @@ const RB = (() => {
   const up = () => { if (!s?.dn) return; s.dn = 0; if (!s.mv && Date.now() - s.d0[2] < 350) s.fast = 1; }; e.addEventListener('pointerup', up); e.addEventListener('pointercancel', () => { if (s) s.dn = 0; });
   document.addEventListener('visibilitychange', () => { if (document.hidden && s) finish(); });
   return {
-    get on() { return !!s; }, get hide() { return !!s && stKey(M) === s.k || !!out?.wait; }, get s() { return s; }, clear, settle, rect, finish, relay,
+    get on() { return !!s; }, get hide() { return !!s && stKey(M) === s.k || !!out?.wait; }, get s() { return s; }, clear, settle, rect, finish, relay, maybe,
     src() { if (!out?.src) return null; out.src = false; return rect(); },
     /* go() 每次都問：要不要先把畫面停住 */
     go() { if (s) { if (M.id !== s.id || M.no !== s.no) { clear(); return false; } if (stKey(M) !== s.k && (M.G.phase === 'over' || M.G.phase === 'turn' && M.G.turn === 0)) s.fast = 1; return stKey(M) !== s.k; } if (can()) start(); return false; },
