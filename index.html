@@ -6685,10 +6685,10 @@ const FL = (() => {
   const CELL = 6.4, PER = 1.5, cl = (x, a, b) => Math.min(b, Math.max(a, x)); let P = null, key = '', nx = 0, ny = 0, h = CELL, n = 0, u, v, p, d, w, fo, ax, ay, bx, by, T = [], run = false, ph = 0, vm = 0, quiet = 0, tr = [], fm = 0;
   function fit(q) { const k = q.join(); if (k === key) return; key = k; P = q; h = Math.max(CELL, Math.sqrt(q[2] * q[3] / 9000)); nx = Math.max(12, Math.round(q[2] / h)); ny = Math.max(12, Math.round(q[3] / h)); n = nx * ny; const F = () => new Float32Array(n); [u, v, p, d, w, fo, ax, ay, bx, by] = Array.from({ length: 10 }, F); T = Array.from({ length: 7 }, F); tr = []; run = false; }
   const wake = () => { if (!run) { run = true; ph = 0; ax.fill(0); ay.fill(0); bx.fill(0); by.fill(0); p.fill(0); } quiet = 0; };
-  /* 馬達：沿著水柱把水帶到噴射速度，越遠越慢越寬 */
+  /* 馬達：沿著水柱把水帶到噴射速度，越遠越慢越寬，衝到對面牆上時剛好快沒力 */
   function jet(j, dt, S, Lr) {
-    if (!P || !(j.f > 8)) return; wake(); const c = Math.cos(j.a), s = Math.sin(j.a), X = (j.nx - P[0]) / h - .5, Y = (j.ny - P[1]) / h - .5, L = Math.min(j.f, j.L) / h, W = (10 + Lr * .075) * S / h, r = 1 - Math.exp(-dt * 11), x0 = Math.max(0, Math.floor(Math.min(X, X + c * L) - W * 2)), x1 = Math.min(nx - 1, Math.ceil(Math.max(X, X + c * L) + W * 2)), y0 = Math.max(0, Math.floor(Math.min(Y, Y + s * L) - W * 2)), y1 = Math.min(ny - 1, Math.ceil(Math.max(Y, Y + s * L) + W * 2)), g0 = j.g / h;
-    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const dx = x - X, dy = y - Y, al = dx * c + dy * s; if (al < g0 - 1 || al > L + 1.5) continue; const q = al * h, pe = (-dx * s + dy * c) * h, sg = (8.5 + q * .05) * S, e = pe * pe / (2 * sg * sg); if (e > 4.5) continue; const U = 760 * S * Math.exp(-q / (Lr * .62)), i = y * nx + x, a = u[i] * c + v[i] * s; if (a < U) { const k = (U - a) * Math.exp(-e) * r; u[i] += c * k; v[i] += s * k; } }
+    if (!P || !(j.f > 8)) return; wake(); const c = Math.cos(j.a), s = Math.sin(j.a), X = (j.nx - P[0]) / h - .5, Y = (j.ny - P[1]) / h - .5, L = Math.min(j.f, j.L) / h, W = (10 + Lr * .075) * S / h, r = 1 - Math.exp(-dt * 7), x0 = Math.max(0, Math.floor(Math.min(X, X + c * L) - W * 2)), x1 = Math.min(nx - 1, Math.ceil(Math.max(X, X + c * L) + W * 2)), y0 = Math.max(0, Math.floor(Math.min(Y, Y + s * L) - W * 2)), y1 = Math.min(ny - 1, Math.ceil(Math.max(Y, Y + s * L) + W * 2)), g0 = j.g / h;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const dx = x - X, dy = y - Y, al = dx * c + dy * s; if (al < g0 - 1 || al > L + 1.5) continue; const q = al * h, pe = (-dx * s + dy * c) * h, sg = (8.5 + q * .05) * S, e = pe * pe / (2 * sg * sg); if (e > 4.5) continue; const U = 400 * S * Math.exp(-q / (j.L * .55)), i = y * nx + x, a = u[i] * c + v[i] * s; if (a < U) { const k = (U - a) * Math.exp(-e) * r; u[i] += c * k; v[i] += s * k; } }
   }
   function foam(x, y, r, k) { if (!P || !run) return; const X = (x - P[0]) / h - .5, Y = (y - P[1]) / h - .5, R = Math.max(1.3, r / h), x0 = Math.max(0, Math.floor(X - R)), x1 = Math.min(nx - 1, Math.ceil(X + R)), y0 = Math.max(0, Math.floor(Y - R)), y1 = Math.min(ny - 1, Math.ceil(Y + R)); for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) { const q = ((i - X) ** 2 + (j - Y) ** 2) / (R * R); if (q < 1) { const m = j * nx + i; fo[m] = Math.min(1.1, fo[m] + k * (1 - q)); } } }
   const wall = () => { for (let x = 0; x < nx; x++) { v[x] = 0; v[n - nx + x] = 0; } for (let y = 0; y < ny; y++) { u[y * nx] = 0; u[y * nx + nx - 1] = 0; } };
@@ -7074,19 +7074,19 @@ float box(vec2 p,vec4 r,float k){vec2 h=r.zw*.5,d=abs(p-r.xy-h)-h+k;return lengt
 float ss(float v,float a,float w){return clamp((v-a)/w+.5,0.,1.);}
 void main(){
   float m=smoothstep(.8,-.8,box(w,uP,24.));if(m<.01)discard;
-  float x=max(q.x,0.),D=Lr*.95,tf=D/V0*(exp(x/D)-1.),c=t-tf,u=x/Lr,y=q.y+Wv*tf*x,sg=sign(y),ay=abs(y);
-  float pb=pow(.5+.5*sin(c*92.),3.),fr=smoothstep(.05,.62,u);
-  float hw=(6.6+x*.036)*S*(.86+.24*pb*(1.-u)),e1=vn(vec2(c*30.,sg*3.7+sd)),e2=vn(vec2(c*83.,sg*5.1+sd*2.)),e3=vn(vec2(c*47.,y*.16/S+sd));
+  float x=max(q.x,0.),D=L*.7,tf=D/V0*(exp(x/D)-1.),c=t-tf,u=x/Lr,y=q.y+Wv*tf*x,sg=sign(y),ay=abs(y);
+  float pb=pow(.5+.5*sin(c*92.),3.),n=x/L,fr=smoothstep(.15,.85,n);          /* n：0 是噴嘴、1 是對面的牆，到牆時剛好散掉 */
+  float hw=(6.6+x*.036)*S*(.86+.24*pb*(1.-n)),e1=vn(vec2(c*30.,sg*3.7+sd)),e2=vn(vec2(c*83.,sg*5.1+sd*2.)),e3=vn(vec2(c*47.,y*.16/S+sd));
   float hf=hw*(1.+(e1-.5)*(.24+1.*fr)+(e2-.5)*(.12+.7*fr)),d=hf-ay-fr*hw*1.1*max(0.,e3-.42);
   d=min(d,(F-x)-y*y*.02/S+6.*(e1-.3));d=min(d,(x-G)-y*y*.03/S+6.*(e2-.5)+step(G,.5)*9.);d=min(d,(q.x+3.)*3.);
   d/=clamp(length(vec2(dFdx(d),dFdy(d)))*px,.55,3.);
-  float ink=1.-smoothstep(.1,.34,u),fw=.75/px,iw=2.1*ink,sf=mix(fw,7.*S,smoothstep(.12,.6,u)),al=smoothstep(-iw-fw,-iw+fw+sf,d);if(al<.01)discard;
+  float ink=1.-smoothstep(.3,.62,n),fw=.75/px,iw=2.1*ink,sf=mix(fw,7.*S,smoothstep(.35,.9,n)),al=smoothstep(-iw-fw,-iw+fw+sf,d);if(al<.01)discard;
   float yn=ay/hf,s=vn(vec2(c*17.,y*.21/S+sd*7.))*.6+vn(vec2(c*41.,y*.47/S+sd*3.))*.4,co=smoothstep(.95,.1,yn),ln=vn(vec2(c*9.5,y*.62/S+sd*11.));
-  float v=s*.62+co*(.64-.36*u)+pb*.12*(1.-u),wv=max(.02,fwidth(v)*1.1),lw=abs(ln-.5)/max(fwidth(ln),.001)/max(px,1.);
+  float v=s*.62+co*(.64-.34*n)+pb*.12*(1.-n),wv=max(.02,fwidth(v)*1.1),lw=abs(ln-.5)/max(fwidth(ln),.001)/max(px,1.);
   vec3 col=vec3(.25,.75,.85);col=mix(col,vec3(.5,.9,.94),ss(v,.4,wv));col=mix(col,vec3(.8,.98,.99),ss(v,.56,wv));float wh=ss(v,.7,wv);col=mix(col,vec3(1.),wh);
   col=mix(col,vec3(.36,.8,.89),(1.-smoothstep(.55,1.25,lw))*(1.-fr)*smoothstep(.1,.3,yn)*.7);
-  float lit=dot(uL,vec2(0.,sg)),rim=smoothstep(4.4*S,2.4*S,d)*step(0.,d);col=mix(col,lit>0.?vec3(1.):mix(vec3(.13,.55,.7),vec3(.9,1.,1.),smoothstep(.15,.4,u)),rim*.85);
-  float a=mix(.98,.3,smoothstep(.12,1.,u));a=mix(a,min(1.,a+.42),wh);
+  float lit=dot(uL,vec2(0.,sg)),rim=smoothstep(4.4*S,2.4*S,d)*step(0.,d);col=mix(col,lit>0.?vec3(1.):mix(vec3(.13,.55,.7),vec3(.9,1.,1.),smoothstep(.4,.7,n)),rim*.85);
+  float a=mix(.98,.2,smoothstep(.3,1.,n));a=mix(a,min(1.,a+.32),wh);
   float ik=(1.-smoothstep(-fw,fw,d))*ink;col=mix(col,INK,ik);a=mix(a,1.,ik);a*=al*m;gl_FragColor=vec4(col*a,a);}`;
   function prog(vs, fs, names) { const mk = (ty, s) => { const o = gl.createShader(ty); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS) && !gl.isContextLost()) throw Error(gl.getShaderInfoLog(o)); return o; }, p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, vs)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p)); const u = {}; for (const n of names) u[n] = gl.getUniformLocation(p, n); return { p, u }; }
   function make() {
@@ -7103,7 +7103,7 @@ void main(){
     const { t, dt, J, S, Lr } = o; if (!fit(o.P)) return false;
     if (dt > 0 && dt < .2 && J.some(j => j.on)) { sum += dt; if (++cnt >= 36) { const a = sum / cnt; cnt = sum = 0; slow = a > .03 ? slow + 1 : 0; if (slow >= 2 && lvl < 2 && !window.__wtk) { slow = 0; lvl++; fit(o.P); } } }
     if (!J.some(j => j.f > 0)) { if (vis) { cv.style.visibility = 'hidden'; vis = false; } return true; } if (!vis) { cv.style.visibility = 'visible'; vis = true; }
-    gl.clear(gl.COLOR_BUFFER_BIT); const u = pj.u, a = gl.getAttribLocation(pj.p, 'p'); gl.useProgram(pj.p); gl.bindBuffer(gl.ARRAY_BUFFER, bq); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0); gl.uniform4f(u.uC, P[0] - 30, P[1] - 30, P[2] + 60, P[3] + 60); gl.uniform4f(u.uP, P[0] - 3, P[1] - 3, P[2] + 6, P[3] + 6); gl.uniform1f(u.Lr, Lr); gl.uniform1f(u.V0, 2600 * S); gl.uniform1f(u.S, S); gl.uniform1f(u.px, z);
+    gl.clear(gl.COLOR_BUFFER_BIT); const u = pj.u, a = gl.getAttribLocation(pj.p, 'p'); gl.useProgram(pj.p); gl.bindBuffer(gl.ARRAY_BUFFER, bq); gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0); gl.uniform4f(u.uC, P[0] - 30, P[1] - 30, P[2] + 60, P[3] + 60); gl.uniform4f(u.uP, P[0] - 3, P[1] - 3, P[2] + 6, P[3] + 6); gl.uniform1f(u.Lr, Lr); gl.uniform1f(u.V0, 1700 * S); gl.uniform1f(u.S, S); gl.uniform1f(u.px, z);
     for (const j of J) { if (!(j.f > 0)) continue; const c = Math.cos(j.a), s = Math.sin(j.a), W = (70 + j.L * .06) * S; gl.uniform4f(u.uQ, -6, Math.min(j.f, j.L) + 26, -W, W); gl.uniform3f(u.uM, j.nx, j.ny, j.a); gl.uniform1f(u.t, t - j.t0 + 2); gl.uniform1f(u.L, j.L); gl.uniform1f(u.F, j.f); gl.uniform1f(u.G, j.g); gl.uniform1f(u.sd, j.sd); gl.uniform1f(u.Wv, j.av || 0); gl.uniform2f(u.uL, -.5 * c - .86 * s, .5 * s - .86 * c); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
     return true;
   }
@@ -7175,7 +7175,7 @@ const JET = (() => {
     for (const b of L) {
       b.R = Math.sqrt(b.w * b.h) * .5 * .97 * kk; b.ox = b.x; b.oy = b.y; b.or = b.r; if (b.nw) continue; const w = fl ? FL.under(b.x, b.y, b.R) : [0, 0, 0], sp = Math.hypot(w[0], w[1]); if (!b.free && sp > 20) b.free = true; if (!b.free) continue;
       const g = 1 - Math.exp(-dt / (sp < 8 ? .09 : .17)), k = sp < 8 ? 0 : .95; b.vx += (w[0] * k - b.vx) * g; b.vy += (w[1] * k - b.vy) * g; b.vr += (cl(w[2] * 34 * k, -210, 210) - b.vr) * (1 - Math.exp(-dt * 6)); b.vr -= Math.sign(b.r) * Math.max(0, Math.abs(b.r) - 58) * dt * 30; b.x += b.vx * dt; b.y += b.vy * dt; b.r = cl(b.r + b.vr * dt, -100, 100);
-      if (!ok) { const q = S.get(b.id), [x, y] = q ? px(q[0], q[1]) : [b.hx, b.hy], a = 1 - Math.exp(-dt * (sp > 30 ? 2.6 : 7)); b.x += (x - b.x) * a; b.y += (y - b.y) * a; b.r += ((q ? q[2] : 0) - b.r) * a; if (!q && sp < 8 && Math.hypot(b.x - b.hx, b.y - b.hy) < .5) { b.free = false; b.x = b.hx; b.y = b.hy; b.r = b.vx = b.vy = b.vr = 0; } }
+      if (!ok) { const q = S.get(b.id), [x, y] = q ? px(q[0], q[1]) : [b.hx, b.hy], a = 1 - Math.exp(-dt * (sp > 30 ? 2.6 : 7)); b.far = sp < 30 && Math.hypot(x - b.x, y - b.y) > b.R * 2; b.x += (x - b.x) * a; b.y += (y - b.y) * a; b.r += ((q ? q[2] : 0) - b.r) * a; if (!q && sp < 8 && Math.hypot(b.x - b.hx, b.y - b.hy) < .5) { b.free = false; b.x = b.hx; b.y = b.hy; b.r = b.vx = b.vy = b.vr = 0; } }
     }
     /* 水球也一樣 */
     const bl = PL.ball.get(); let Q = null;
@@ -7183,11 +7183,11 @@ const JET = (() => {
     /* 擠在一起就互相推開；不會整張被蓋住 */
     for (let it = 0; it < 3; it++) {
       for (let i = 0; i < L.length; i++) for (let k = i + 1; k < L.length; k++) {
-        const a = L[i], b = L[k]; if (!a.free && !b.free) continue; const D = a.R + b.R; let dx = b.x - a.x, dy = b.y - a.y; if (dx > D || dx < -D || dy > D || dy < -D) continue; let d = Math.hypot(dx, dy); if (d >= D) continue; if (d < .5) { const g = hs((a.id || 7) + (b.id || 9)) * TAU; dx = Math.cos(g); dy = Math.sin(g); d = 1; }
+        const a = L[i], b = L[k]; if (!a.free && !b.free || !ok && (a.far || b.far)) continue; const D = a.R + b.R; let dx = b.x - a.x, dy = b.y - a.y; if (dx > D || dx < -D || dy > D || dy < -D) continue; let d = Math.hypot(dx, dy); if (d >= D) continue; if (d < .5) { const g = hs((a.id || 7) + (b.id || 9)) * TAU; dx = Math.cos(g); dy = Math.sin(g); d = 1; }
         const o = D - Math.min(d, D); if (fl && o > 2.5) { if (!a.free && !a.nw) a.free = true; if (!b.free && !b.nw) b.free = true; }
         const ma = a.free ? a.bl ? .6 : 1 : 0, mb = b.free ? b.bl ? .6 : 1 : 0, m = ma + mb; if (!m) continue; const s = o / d * .5 / m * (ma && mb ? 1 : 1.2); a.x -= dx * s * ma; a.y -= dy * s * ma; b.x += dx * s * mb; b.y += dy * s * mb;
       }
-      for (const b of L) { if (!b.free) continue; const r = b.R * .98;
+      for (const b of L) { if (!b.free || !ok && b.far) continue; const r = b.R * .98;   /* 離房主給的位置還很遠時先穿過去，才不會卡在局數牌旁邊 */
         for (const o of obs) { const x0 = o[0] - r, y0 = o[1] - r, x1 = o[0] + o[2] + r, y1 = o[1] + o[3] + r; if (b.x <= x0 || b.x >= x1 || b.y <= y0 || b.y >= y1) continue; const e = [b.x - x0, x1 - b.x, b.y - y0, y1 - b.y], m = Math.min(...e.filter((_, i) => [x0 > P[0] + r * .5, x1 < P[0] + P[2] - r * .5, y0 > P[1] + r * .5, y1 < P[1] + P[3] - r * .5][i])), i = e.indexOf(m); if (i === 0) b.x = x0; else if (i === 1) b.x = x1; else if (i === 2) b.y = y0; else if (i === 3) b.y = y1; }
         for (const j of J) { const dx = b.x - j.x, dy = b.y - j.y, D = r + (j === me ? 21 : 15), d = Math.hypot(dx, dy); if (d < D && d > .1) { b.x += dx / d * (D - d); b.y += dy / d * (D - d); } }
         const X0 = P[0] + r - 2, X1 = P[0] + P[2] - r + 2, Y0 = P[1] + r - 2, Y1 = P[1] + P[3] - r + 2, v = b.bl ? bv : null; if (b.x < X0 || b.x > X1) { b.x = cl(b.x, X0, X1); if (v) v[0] *= -.5; else b.vx *= -.35; } if (b.y < Y0 || b.y > Y1) { b.y = cl(b.y, Y0, Y1); if (v) v[1] *= -.5; else b.vy *= -.35; } }
@@ -7199,17 +7199,17 @@ const JET = (() => {
 
   /* ----- 水柱的前端往前衝、放開後尾巴離開噴嘴；轉動越快，水柱彎得越多 ----- */
   function flow(j, dt, t, S, Lr) {
-    const V = 2600 * S, D = Lr * .95, c = Math.cos(j.a), s = Math.sin(j.a); j.nx = j.x + c * j.nd; j.ny = j.y + s * j.nd; const [ex, ey] = px(...edgeOf(j)); j.L = Math.max(20, Math.hypot(ex - j.nx, ey - j.ny));
+    const V = 1700 * S, c = Math.cos(j.a), s = Math.sin(j.a); j.nx = j.x + c * j.nd; j.ny = j.y + s * j.nd; const [ex, ey] = px(...edgeOf(j)); j.L = Math.max(20, Math.hypot(ex - j.nx, ey - j.ny)); const D = j.L * .7;
     if (j.on && !j.was) { j.f = 1; j.g = 0; j.t0 = t; j.sd = Math.random() * 50; j.ct = {}; } j.was = j.on; const da = j.pa === undefined ? 0 : adif(j.a, j.pa) / Math.max(dt, .004); j.pa = j.a; j.av = (j.av || 0) + (cl(da, -5, 5) - (j.av || 0)) * (1 - Math.exp(-dt * 9)); if (!(j.f > 0)) return;
-    j.f = Math.min(j.L, j.f + V * Math.exp(-j.f / D) * dt); if (!j.on) { j.g += Math.max(700 * S, V * .75 * Math.exp(-j.g / D)) * dt; if (j.g >= j.f - 10) j.f = j.g = 0; }
+    j.f = Math.min(j.L, j.f + V * Math.exp(-j.f / D) * dt); if (!j.on) { j.g += Math.max(450 * S, V * .75 * Math.exp(-j.g / D)) * dt; if (j.g >= j.f - 10) j.f = j.g = 0; }
   }
   /* 水面：水柱的壓力點、撞牆、移動的牌推出波紋；水柱兩側攪出泡沫，跟著水流走。牌跟著浪輕輕晃 */
   function wave(dt, t, S, Lr) {
     const f = []; for (const j of J) {
-      if (!(j.f > 0)) continue; const c = Math.cos(j.a), s = Math.sin(j.a), X = (a, b) => [j.nx + c * a - s * b, j.ny + s * a + c * b], tip = Math.min(j.f, j.L), len = tip - j.g; if (len < 6) continue; const w = x => (6.6 + x * .036) * S, U = 430 * S, gap = 150 * S;
-      for (let k = 0; k < 5; k++) { const x = (t * U + k * gap) % (gap * 5); if (x > tip - 6 || x < j.g + 8) continue; f.push([...X(x, 0), (9 + x * .02) * S, -.15 * Math.exp(-x / Lr * .7)]); } f.push([...X(14, 0), 11 * S, .07 * Math.sin(t * 60)]);
-      for (let k = 0; k < 6; k++) { const x = j.g + Math.random() * len, b = Math.random() < .5 ? -1 : 1; FL.foam(...X(x, b * w(x) * (.8 + .5 * Math.random())), (6 + x * .02) * S, dt * (1.2 + 3.6 * x / Lr)); }
-      if (j.f >= j.L - 4) { const e = Math.exp(-j.L / Lr * .7), W = w(j.L); f.push([...X(j.L - 8, 0), 14 * S + W * .4, .13 * Math.sin(t * 50) * (.5 + e)]); FL.foam(...X(j.L - 9, (Math.random() - .5) * W * 2), 12 * S + W * .3, dt * 8); }
+      if (!(j.f > 0)) continue; const c = Math.cos(j.a), s = Math.sin(j.a), X = (a, b) => [j.nx + c * a - s * b, j.ny + s * a + c * b], tip = Math.min(j.f, j.L), len = tip - j.g; if (len < 6) continue; const w = x => (6.6 + x * .036) * S, U = 300 * S, gap = 120 * S;
+      for (let k = 0; k < 5; k++) { const x = (t * U + k * gap) % (gap * 5); if (x > tip - 6 || x < j.g + 8) continue; f.push([...X(x, 0), (9 + x * .02) * S, -.085 * Math.exp(-x / j.L * 1.3)]); } f.push([...X(14, 0), 11 * S, .05 * Math.sin(t * 60)]);
+      for (let k = 0; k < 6; k++) { const x = j.g + Math.random() * len, b = Math.random() < .5 ? -1 : 1; FL.foam(...X(x, b * w(x) * (.8 + .5 * Math.random())), (6 + x * .02) * S, dt * (1 + 2 * x / j.L)); }
+      if (j.f >= j.L - 4) { const e = Math.exp(-j.L / Lr * .7), W = w(j.L); f.push([...X(j.L - 8, 0), 14 * S + W * .4, .04 * Math.sin(t * 44) * (.5 + e)]); FL.foam(...X(j.L - 9, (Math.random() - .5) * W * 2), 12 * S + W * .3, dt * 2.2); }
     }
     const V = []; if (dt > .001) for (const b of B.values()) { if (b.nw) continue; const v = Math.hypot(b.x - b.ox, b.y - b.oy) / dt; if (v > 60) V.push([v, b]); }
     V.sort((a, b) => b[0] - a[0]); for (const [v, b] of V.slice(0, 10)) { const k = Math.min(1, v / 300), vx = (b.x - b.ox) / dt / v, vy = (b.y - b.oy) / dt / v; f.push([b.x + vx * b.R * .7, b.y + vy * b.R * .7, b.R * 1.05, .05 * k], [b.x - vx * b.R * .6, b.y - vy * b.R * .6, b.R, -.05 * k]); }
@@ -7232,7 +7232,7 @@ const JET = (() => {
 
   /* ----- 聲音：低低的沖水聲，別人的比較小聲 ----- */
   function snd() {
-    const v = !cfg.snd || document.hidden ? 0 : Math.min(.14, J[0].k * .095 + (J[1].k + J[2].k + J[3].k) * .033 + Math.min(1, FL.s.vm / 500) * .026), hz = 430 + Math.min(1, J[0].k + (J[1].k + J[2].k + J[3].k) * .4) * 520; if (!sn && v < .004) return;
+    const v = !cfg.snd || document.hidden ? 0 : Math.min(.14, J[0].k * .075 + (J[1].k + J[2].k + J[3].k) * .027 + Math.min(1, FL.s.vm / 500) * .026), hz = 430 + Math.min(1, J[0].k + (J[1].k + J[2].k + J[3].k) * .4) * 520; if (!sn && v < .004) return;
     try { if (!sn) { ac ??= new AudioContext(); const n = ac.sampleRate * 2 | 0, bf = ac.createBuffer(1, n, ac.sampleRate), d = bf.getChannelData(0); for (let i = 0, y = 0; i < n; i++) { y = y * .72 + (Math.random() * 2 - 1) * .5; d[i] = y; } const f = Math.min(4000, n >> 2); for (let i = 0; i < f; i++) d[i] = d[i] * i / f + d[n - f + i] * (1 - i / f); const s = ac.createBufferSource(), b = ac.createBiquadFilter(), g = ac.createGain(); s.buffer = bf; s.loop = true; s.loopEnd = (n - f) / ac.sampleRate; b.type = 'bandpass'; b.frequency.value = 760; b.Q.value = .55; g.gain.value = 0; s.connect(b).connect(g).connect(ac.destination); s.start(); sn = { s, b, g, v: -1 }; }
       if (Math.abs((sn.f || 0) - hz) > 12) { sn.f = hz; sn.b.frequency.setTargetAtTime(hz, ac.currentTime, .09); } if (Math.abs(sn.v - v) > .003) { sn.v = v; sn.g.gain.setTargetAtTime(v, ac.currentTime, .07); } } catch { sn = null; }
   }
